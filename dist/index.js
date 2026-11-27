@@ -89,6 +89,8 @@ function FaSyncAlt (props) {
   return GenIcon({"attr":{"viewBox":"0 0 512 512"},"child":[{"tag":"path","attr":{"d":"M504.971 359.029c9.373 9.373 9.373 24.569 0 33.941l-80 79.984c-15.01 15.01-40.971 4.49-40.971-16.971V416h-58.785a12.004 12.004 0 0 1-8.773-3.812l-70.556-75.596 53.333-57.143L352 336h32v-39.981c0-21.438 25.943-31.998 40.971-16.971l80 79.981zM12 176h84l52.781 56.551 53.333-57.143-70.556-75.596A11.999 11.999 0 0 0 122.785 96H12c-6.627 0-12 5.373-12 12v56c0 6.627 5.373 12 12 12zm372 0v39.984c0 21.46 25.961 31.98 40.971 16.971l80-79.984c9.373-9.373 9.373-24.569 0-33.941l-80-79.981C409.943 24.021 384 34.582 384 56.019V96h-58.785a12.004 12.004 0 0 0-8.773 3.812L96 336H12c-6.627 0-12 5.373-12 12v56c0 6.627 5.373 12 12 12h110.785c3.326 0 6.503-1.381 8.773-3.812L352 176h32z"},"child":[]}]})(props);
 }function FaPowerOff (props) {
   return GenIcon({"attr":{"viewBox":"0 0 512 512"},"child":[{"tag":"path","attr":{"d":"M400 54.1c63 45 104 118.6 104 201.9 0 136.8-110.8 247.7-247.5 248C120 504.3 8.2 393 8 256.4 7.9 173.1 48.9 99.3 111.8 54.2c11.7-8.3 28-4.8 35 7.7L162.6 90c5.9 10.5 3.1 23.8-6.6 31-41.5 30.8-68 79.6-68 134.9-.1 92.3 74.5 168.1 168 168.1 91.6 0 168.6-74.2 168-169.1-.3-51.8-24.7-101.8-68.1-134-9.7-7.2-12.4-20.5-6.5-30.9l15.8-28.1c7-12.4 23.2-16.1 34.8-7.8zM296 264V24c0-13.3-10.7-24-24-24h-32c-13.3 0-24 10.7-24 24v240c0 13.3 10.7 24 24 24h32c13.3 0 24-10.7 24-24z"},"child":[]}]})(props);
+}function FaKey (props) {
+  return GenIcon({"attr":{"viewBox":"0 0 512 512"},"child":[{"tag":"path","attr":{"d":"M512 176.001C512 273.203 433.202 352 336 352c-11.22 0-22.19-1.062-32.827-3.069l-24.012 27.014A23.999 23.999 0 0 1 261.223 384H224v40c0 13.255-10.745 24-24 24h-40v40c0 13.255-10.745 24-24 24H24c-13.255 0-24-10.745-24-24v-78.059c0-6.365 2.529-12.47 7.029-16.971l161.802-161.802C163.108 213.814 160 195.271 160 176 160 78.798 238.797.001 335.999 0 433.488-.001 512 78.511 512 176.001zM336 128c0 26.51 21.49 48 48 48s48-21.49 48-48-21.49-48-48-48-48 21.49-48 48z"},"child":[]}]})(props);
 }function FaDownload (props) {
   return GenIcon({"attr":{"viewBox":"0 0 512 512"},"child":[{"tag":"path","attr":{"d":"M216 0h80c13.3 0 24 10.7 24 24v168h87.7c17.8 0 26.7 21.5 14.1 34.1L269.7 378.3c-7.5 7.5-19.8 7.5-27.3 0L90.1 226.1c-12.6-12.6-3.7-34.1 14.1-34.1H192V24c0-13.3 10.7-24 24-24zm296 376v112c0 13.3-10.7 24-24 24H24c-13.3 0-24-10.7-24-24V376c0-13.3 10.7-24 24-24h146.7l49 49c20.1 20.1 52.5 20.1 72.6 0l49-49H488c13.3 0 24 10.7 24 24zm-124 88c0-11-9-20-20-20s-20 9-20 20 9 20 20 20 20-9 20-20zm64 0c0-11-9-20-20-20s-20 9-20 20 9 20 20 20 20-9 20-20z"},"child":[]}]})(props);
 }
@@ -114,6 +116,12 @@ const ensureDeps = callable("ensure_deps");
 const installOnionhop = callable("install_onionhop");
 const testTorConnection = callable("test_tor_connection");
 const getLogs = callable("get_logs");
+const getSudoStatus = callable("get_sudo_status");
+const setSudoPassword = callable("set_sudo_password");
+const setBridgeSource = callable("set_bridge_source");
+const getBridgesInfo = callable("get_bridges_info");
+const updateVpnRussiaBridges = callable("update_vpn_russia_bridges");
+const setCustomBridges = callable("set_custom_bridges");
 const EMPTY_STATUS = {
     cli_found: false,
     cli_path: null,
@@ -142,60 +150,165 @@ const EMPTY_STATUS = {
     checked_at: null,
 };
 // ---------------------------------------------------------------------------
-// Options
+// i18n: [English, Русский]
 // ---------------------------------------------------------------------------
-const ENGINES = [
-    { data: "auto", label: "Auto (Smart Connect)" },
-    { data: "classic", label: "Classic (tor)" },
-    { data: "arti", label: "Arti" },
-    { data: "artihop", label: "ArtiHop (fast 2-hop)" },
-];
-const MODES = [
-    { data: "proxy", label: "Proxy mode (no admin)" },
-    { data: "tun", label: "TUN / VPN mode (admin, all traffic)" },
-];
-const PROXY_SCOPES = [
-    { data: "local", label: "Local only — don't touch system proxy" },
-    { data: "socks", label: "System SOCKS for browsers/.onion" },
-    { data: "system", label: "System-wide proxy" },
-];
-const BRIDGE_TYPES = [
-    { data: "automatic", label: "Automatic" },
-    { data: "obfs4", label: "obfs4" },
-    { data: "snowflake", label: "Snowflake" },
-    { data: "webtunnel", label: "WebTunnel" },
-    { data: "conjure", label: "Conjure" },
-    { data: "meek-azure", label: "meek-azure" },
-    { data: "dnstt", label: "dnstt (DNS tunnel)" },
-    { data: "vanilla", label: "vanilla" },
-    { data: "custom", label: "custom (saved lines)" },
-];
-const BRIDGE_SOURCES = [
-    { data: "auto", label: "Auto" },
-    { data: "online", label: "Online (Tor bridge service)" },
-    { data: "collector", label: "OnionHop Bridges Collector" },
-    { data: "offline", label: "Offline (bundled)" },
-    { data: "custom", label: "Custom list" },
-];
-const DNS_PROVIDERS = [
-    { data: "auto", label: "Auto" },
-    { data: "cloudflare", label: "Cloudflare" },
-    { data: "quad9", label: "Quad9" },
-    { data: "adguard", label: "AdGuard" },
-    { data: "mullvad", label: "Mullvad" },
-    { data: "opendns", label: "OpenDNS" },
-    { data: "google", label: "Google" },
-    { data: "custom", label: "Custom DoH" },
-];
-const TUN_STACKS = [
-    { data: "gvisor", label: "gVisor (default on Linux)" },
-    { data: "mixed", label: "Mixed" },
-    { data: "system", label: "System" },
-];
-const TUN_CORES = [
-    { data: "sing-box", label: "sing-box" },
-    { data: "xray", label: "Xray" },
-];
+const L = {
+    appName: ["OnionDeck", "OnionDeck"],
+    language: ["Language", "Язык"],
+    english: ["English", "English"],
+    russian: ["Russian", "Русский"],
+    statusTitle: ["OnionHop", "OnionHop"],
+    connected: ["Connected", "Подключено"],
+    connecting: ["Connecting…", "Подключение…"],
+    disconnected: ["Disconnected", "Отключено"],
+    torSocks: ["Tor SOCKS", "Tor SOCKS"],
+    torHttp: ["Tor HTTP", "Tor HTTP"],
+    torControl: ["Tor control", "Управление Tor"],
+    unavailable: ["n/a", "нет"],
+    bootstrap: ["bootstrap", "инициализация"],
+    traffic: ["traffic", "трафик"],
+    cli: ["OnionHop CLI", "OnionHop CLI"],
+    running: ["running", "запущен"],
+    found: ["found", "найден"],
+    notFound: ["not found", "не найден"],
+    connect: ["Connect to Tor", "Подключиться к Tor"],
+    disconnect: ["Disconnect", "Отключиться"],
+    reconnect: ["Reconnect", "Переподключиться"],
+    newIdentity: ["New Identity (new circuit)", "Новая личность (новый маршрут)"],
+    testTor: ["Test Tor connection", "Проверить соединение Tor"],
+    connectingToast: ["Connecting…", "Подключение…"],
+    disconnectedToast: ["Disconnected", "Отключено"],
+    reconnectingToast: ["Reconnecting…", "Переподключение…"],
+    identityToast: ["Requested a new Tor identity", "Запрошена новая личность Tor"],
+    connectFail: ["Connection did not complete; see logs", "Подключение не завершилось — смотрите логи"],
+    torTestOk: ["SOCKS5 CONNECT + control OK", "SOCKS5 CONNECT и управление Tor — OK"],
+    torTestFail: ["check failed", "проверка не пройдена"],
+    connectionTitle: ["Connection", "Подключение"],
+    smartConnect: ["Smart Connect", "Умное подключение"],
+    smartConnectDesc: ["Auto-pick the best route & bridges for your network", "Автоматически выбрать лучший маршрут и мосты для сети"],
+    mode: ["Mode", "Режим"],
+    proxyMode: ["Proxy mode (no admin)", "Прокси (без прав администратора)"],
+    tunMode: ["TUN / VPN mode (admin, all traffic)", "TUN / VPN (весь трафик, нужны права)"],
+    sudoNote: ["TUN mode needs root/sudo. Enter your password on connect.", "Для TUN нужны права root/sudo. Пароль запросится при подключении."],
+    sudoReady: ["Password accepted", "Пароль принят"],
+    sudoChange: ["Change password", "Изменить пароль"],
+    engine: ["Tor engine", "Движок Tor"],
+    engineDesc: ["Arti has no NEWNYM; reconnect to rotate. ArtiHop = fast 2-hop.", "Arti не поддерживает NEWNYM — переподключитесь. ArtiHop — быстрый 2-хоп."],
+    proxyScope: ["Proxy scope", "Область прокси"],
+    proxyScopeDesc: ["On Steam Deck 'local only' + Steam proxy is safest; TUN routes everything.", "На Steam Deck безопаснее 'только локально' + прокси Steam; TUN маршрутизирует весь трафик."],
+    scopeLocal: ["Local only — don't touch system proxy", "Только локально — не трогать системный прокси"],
+    scopeSocks: ["System SOCKS for browsers/.onion", "Системный SOCKS для браузера/.onion"],
+    scopeSystem: ["System-wide proxy", "Системный прокси"],
+    tunStack: ["TUN stack", "Стек TUN"],
+    tunCore: ["TUN core", "Ядро TUN"],
+    bridges: ["Use bridges", "Использовать мосты"],
+    bridgesDesc: ["For censored networks", "Для сетей с цензурой"],
+    bridgeType: ["Bridge type", "Тип моста"],
+    bridgeSource: ["Bridge list", "Список мостов"],
+    sniFronts: ["SNI / fronts", "SNI / фронты"],
+    sniDesc: ["comma-separated hosts for snowflake/meek/webtunnel", "хосты через запятую для snowflake/meek/webtunnel"],
+    dnsProvider: ["DNS-over-Tor provider", "Провайдер DNS-through-Tor"],
+    onionDns: ["Full DNS-over-Tor (.onion DNS proxy)", "Полный DNS-through-Tor (.onion DNS-прокси)"],
+    onionDnsDesc: ["needs admin", "нужны права администратора"],
+    snowflakeAmp: ["Snowflake AMP fronting", "Snowflake AMP fronting"],
+    exitCountry: ["Exit country", "Выходная страна"],
+    exitCountryDesc: ["'auto' or ISO code, e.g. de, us. Applied live.", "'auto' или код ISO, например de, us. Применяется сразу."],
+    applyExit: ["Apply exit country now", "Применить страну выхода"],
+    entryCountry: ["Entry country", "Входная страна"],
+    entryCountryDesc: ["'auto' or ISO code. Classic engine; ignored with bridges.", "'auto' или код ISO. Движок Classic; игнорируется с мостами."],
+    exitFingerprint: ["Pinned exit relay (40-hex fingerprint)", "Закреплённый выходной узел (40 hex)"],
+    exitFingerprintDesc: ["optional, Classic engine", "необязательно, движок Classic"],
+    systemProxy: ["System proxy", "Системный прокси"],
+    systemProxyDesc: ["OnionHop sets the OS proxy while connected (Proxy mode, 'system' scope).", "OnionHop ставит системный прокси во время подключения (режим Proxy, область 'system')."],
+    lanShare: ["Share proxy on LAN", "Делиться прокси в LAN"],
+    lanShareDesc: ["listen on all interfaces", "слушать на всех интерфейсах"],
+    lanInterface: ["LAN interface", "Интерфейс LAN"],
+    lanInterfaceDesc: ["e.g. wlan0; empty = all", "например wlan0; пусто = все"],
+    sourceAuto: ["Auto", "Авто"],
+    sourceOnline: ["Online (Tor bridge service)", "Онлайн (служба мостов Tor)"],
+    sourceCollector: ["OnionHop collector", "Коллектор OnionHop"],
+    sourceOffline: ["Offline (bundled)", "Офлайн (встроенные)"],
+    sourceVpnRussia: ["VPN RUSSIA (igareck TOR-BRIDGES)", "VPN RUSSIA (igareck TOR-BRIDGES)"],
+    sourceCustom: ["CUSTOM LIST (my bridges)", "CUSTOM LIST (мои мосты)"],
+    vpnInfo: ["Bridges from github.com/igareck/vpn-configs-for-russia (TOR-BRIDGES).", "Мосты из github.com/igareck/vpn-configs-for-russia (TOR-BRIDGES)."],
+    updateVpn: ["Update VPN RUSSIA list", "Обновить список VPN RUSSIA"],
+    bridgesLoaded: ["loaded", "загружено"],
+    bridgesNone: ["not loaded yet", "ещё не загружено"],
+    customInfo: ["Paste your own bridge lines (one per line), then save.", "Вставьте свои строки мостов (по одной на строку) и сохраните."],
+    customLabel: ["My bridge list", "Мой список мостов"],
+    saveCustom: ["Save bridge list", "Сохранить список мостов"],
+    savedBridges: ["bridge lines saved", "строк мостов сохранено"],
+    snowflakeTitle: ["Volunteer as Snowflake proxy", "Стать Snowflake-прокси"],
+    snowflakeInfo: ["Help censored users reach Tor. Independent of your own connection.", "Помогите пользователям с цензурой выйти в Tor. Не зависит от вашего соединения."],
+    capacity: ["Capacity", "Ёмкость"],
+    capacityDesc: ["max concurrent clients; 0 = unlimited", "макс. одновременных клиентов; 0 = без ограничений"],
+    start: ["Start", "Запустить"],
+    stop: ["Stop", "Остановить"],
+    status: ["Status", "Статус"],
+    serving: ["serving", "работает"],
+    notRunning: ["not running", "не запущен"],
+    bridgesSetup: ["Bridges & setup", "Мосты и настройка"],
+    scanBridges: ["Scan bridges", "Сканировать мосты"],
+    updateBridges: ["Update bridges", "Обновить мосты"],
+    ensureDeps: ["Ensure Tor dependencies", "Проверить зависимости Tor"],
+    programTitle: ["OnionHop program", "Программа OnionHop"],
+    cliPath: ["OnionHopV3.Cli path", "Путь к OnionHopV3.Cli"],
+    cliPathDesc: ["leave empty to autodetect", "оставьте пустым для автопоиска"],
+    saveDetect: ["Save path & re-detect", "Сохранить путь и найти"],
+    redetect: ["Re-detect OnionHop", "Найти OnionHop снова"],
+    installCli: ["Install / update OnionHop CLI (mirrors)", "Установить / обновить OnionHop CLI (зеркала)"],
+    installAttempt: ["OnionHop CLI install attempted", "Попытка установки OnionHop CLI"],
+    dataDir: ["data", "данные"],
+    logsTitle: ["Logs", "Логи"],
+    showLog: ["Show log", "Показать лог"],
+    refreshLog: ["Refresh log", "Обновить лог"],
+    noOutput: ["(no output)", "(нет вывода)"],
+    sudoTitle: ["Password for TUN / VPN mode", "Пароль для режима TUN / VPN"],
+    sudoDesc: ["TUN mode re-routes all traffic and needs sudo. The password is used only in memory and is never saved.", "Режим TUN перенаправляет весь трафик и требует sudo. Пароль используется только в памяти и никогда не сохраняется."],
+    passwordLabel: ["Password", "Пароль"],
+    cancel: ["Cancel", "Отмена"],
+    ok: ["OK", "OK"],
+    errorTitle: ["OnionDeck error", "Ошибка OnionDeck"],
+    pathSet: ["CLI path set", "Путь к CLI сохранён"],
+    sfStarted: ["Snowflake proxy started", "Snowflake-прокси запущен"],
+    sfStopped: ["Snowflake proxy stopped", "Snowflake-прокси остановлен"],
+    bridgesUpdated: ["Bridges updated", "Мосты обновлены"],
+    scanStarted: ["Bridge scan started", "Сканирование мостов начато"],
+    depsChecked: ["Dependencies checked", "Зависимости проверены"],
+    vpnUpdated: ["VPN RUSSIA list updated", "Список VPN RUSSIA обновлён"],
+    vpnFailed: ["Could not load VPN RUSSIA bridges", "Не удалось загрузить мосты VPN RUSSIA"],
+};
+// ---------------------------------------------------------------------------
+// Password modal (value never persisted)
+// ---------------------------------------------------------------------------
+function showPasswordModal(t) {
+    return new Promise((resolve) => {
+        let value = "";
+        let finished = false;
+        let modal;
+        const finish = (v) => {
+            if (finished)
+                return;
+            finished = true;
+            resolve(v);
+        };
+        const render = () => (SP_JSX.jsx(DFL.ConfirmModal, { strTitle: t("sudoTitle"), strDescription: SP_JSX.jsxs("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: [SP_JSX.jsx("div", { children: t("sudoDesc") }), SP_JSX.jsx(DFL.TextField, { label: t("passwordLabel"), value: value, bIsPassword: true, onChange: (e) => {
+                            value = e.target.value;
+                            modal.Update(render());
+                        } })] }), strOKButtonText: t("ok"), strCancelButtonText: t("cancel"), bDisableBackgroundDismiss: true, onOK: () => {
+                finish(value);
+                modal.Close();
+            }, onCancel: () => {
+                finish(null);
+                modal.Close();
+            } }));
+        modal = DFL.showModal(render(), undefined, { strTitle: t("sudoTitle") });
+        modal.ClosedPromise.then(() => finish(null));
+    });
+}
+function makeOpts(lang, items) {
+    return items.map(([data, en, ru]) => ({ data, label: lang === "ru" ? ru : en }));
+}
 function fmtBytes(n) {
     if (n == null)
         return "—";
@@ -220,6 +333,8 @@ function toast(title, body) {
 // Content
 // ---------------------------------------------------------------------------
 function Content() {
+    const [lang, setLang] = SP_REACT.useState("ru");
+    const t = SP_REACT.useCallback((key) => (L[key] ? L[key][lang === "ru" ? 1 : 0] : key), [lang]);
     const [status, setStatus] = SP_REACT.useState(EMPTY_STATUS);
     const [settings, setSettings] = SP_REACT.useState({});
     const [info, setInfo] = SP_REACT.useState({});
@@ -230,14 +345,78 @@ function Content() {
     const [sniDraft, setSniDraft] = SP_REACT.useState("");
     const [lanIfaceDraft, setLanIfaceDraft] = SP_REACT.useState("");
     const [exitFpDraft, setExitFpDraft] = SP_REACT.useState("");
+    const [customDraft, setCustomDraft] = SP_REACT.useState("");
+    const [bridgeInfo, setBridgeInfo] = SP_REACT.useState({});
     const [logs, setLogs] = SP_REACT.useState([]);
     const [showLogs, setShowLogs] = SP_REACT.useState(false);
     const [sfCapacity, setSfCapacity] = SP_REACT.useState("0");
+    const [sudoReady, setSudoReady] = SP_REACT.useState(false);
+    const [isRoot, setIsRoot] = SP_REACT.useState(false);
+    const opts = SP_REACT.useMemo(() => ({
+        languages: makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]]),
+        engines: makeOpts(lang, [
+            ["auto", "Auto (Smart Connect)", "Авто (умное подключение)"],
+            ["classic", "Classic (tor)", "Classic (tor)"],
+            ["arti", "Arti", "Arti"],
+            ["artihop", "ArtiHop (fast 2-hop)", "ArtiHop (быстрый 2-хоп)"],
+        ]),
+        modes: makeOpts(lang, [
+            ["proxy", "Proxy mode (no admin)", "Прокси (без прав администратора)"],
+            ["tun", "TUN / VPN mode (all traffic)", "TUN / VPN (весь трафик)"],
+        ]),
+        scopes: makeOpts(lang, [
+            ["local", "Local only", "Только локально"],
+            ["socks", "System SOCKS", "Системный SOCKS"],
+            ["system", "System proxy", "Системный прокси"],
+        ]),
+        bridgeTypes: makeOpts(lang, [
+            ["automatic", "Automatic", "Автоматически"],
+            ["obfs4", "obfs4", "obfs4"],
+            ["snowflake", "Snowflake", "Snowflake"],
+            ["webtunnel", "WebTunnel", "WebTunnel"],
+            ["conjure", "Conjure", "Conjure"],
+            ["meek-azure", "meek-azure", "meek-azure"],
+            ["dnstt", "dnstt (DNS tunnel)", "dnstt (DNS-туннель)"],
+            ["vanilla", "vanilla", "vanilla"],
+            ["custom", "custom", "custom"],
+        ]),
+        bridgeSources: makeOpts(lang, [
+            ["auto", "Auto", "Авто"],
+            ["online", "Online (Tor bridge service)", "Онлайн (служба мостов Tor)"],
+            ["collector", "OnionHop collector", "Коллектор OnionHop"],
+            ["offline", "Offline (bundled)", "Офлайн (встроенные)"],
+            ["vpn-russia", "VPN RUSSIA (igareck TOR-BRIDGES)", "VPN RUSSIA (igareck TOR-BRIDGES)"],
+            ["custom", "CUSTOM LIST (my bridges)", "CUSTOM LIST (мои мосты)"],
+        ]),
+        dns: makeOpts(lang, [
+            ["auto", "Auto", "Авто"],
+            ["cloudflare", "Cloudflare", "Cloudflare"],
+            ["quad9", "Quad9", "Quad9"],
+            ["adguard", "AdGuard", "AdGuard"],
+            ["mullvad", "Mullvad", "Mullvad"],
+            ["opendns", "OpenDNS", "OpenDNS"],
+            ["google", "Google", "Google"],
+            ["custom", "Custom DoH", "Свой DoH"],
+        ]),
+        tunStacks: makeOpts(lang, [
+            ["gvisor", "gVisor (default)", "gVisor (по умолчанию)"],
+            ["mixed", "Mixed", "Mixed"],
+            ["system", "System", "System"],
+        ]),
+        tunCores: makeOpts(lang, [["sing-box", "sing-box", "sing-box"], ["xray", "Xray", "Xray"]]),
+    }), [lang]);
     // ---- data loading ----
     const refresh = SP_REACT.useCallback(async () => {
         try {
-            const s = await getStatus();
-            setStatus({ ...EMPTY_STATUS, ...s });
+            setStatus({ ...EMPTY_STATUS, ...(await getStatus()) });
+        }
+        catch {
+            /* noop */
+        }
+    }, []);
+    const loadBridgesInfo = SP_REACT.useCallback(async () => {
+        try {
+            setBridgeInfo(await getBridgesInfo());
         }
         catch {
             /* noop */
@@ -247,11 +426,13 @@ function Content() {
         try {
             const s = await getSettings();
             setSettings(s);
+            setLang(s.language === "en" ? "en" : "ru");
             setExitDraft(String(s.exit_country ?? "auto"));
             setEntryDraft(String(s.entry_country ?? "auto"));
             setSniDraft(String(s.sni ?? ""));
             setLanIfaceDraft(String(s.lan_interface ?? ""));
             setExitFpDraft(String(s.exit_fingerprint ?? ""));
+            setCustomDraft(String(s.custom_bridges ?? ""));
             setCliPathDraft(String(s.cli_path ?? ""));
         }
         catch {
@@ -265,12 +446,21 @@ function Content() {
         catch {
             /* noop */
         }
+        try {
+            const s = await getSudoStatus();
+            setIsRoot(!!s.is_root);
+            setSudoReady(!!s.ready);
+        }
+        catch {
+            /* noop */
+        }
     }, []);
     SP_REACT.useEffect(() => {
         refresh();
         loadSettings();
         loadInfo();
-    }, [refresh, loadSettings, loadInfo]);
+        loadBridgesInfo();
+    }, [refresh, loadSettings, loadInfo, loadBridgesInfo]);
     SP_REACT.useEffect(() => {
         const listener = (s) => setStatus({ ...EMPTY_STATUS, ...s });
         const l = addEventListener("oniondeck_status", listener);
@@ -279,8 +469,7 @@ function Content() {
     // ---- settings ----
     const patch = SP_REACT.useCallback(async (key, value) => {
         try {
-            const s = await updateSettings({ [key]: value });
-            setSettings(s);
+            setSettings(await updateSettings({ [key]: value }));
         }
         catch {
             /* noop */
@@ -288,6 +477,10 @@ function Content() {
     }, []);
     const setBool = (key, v) => patch(key, v);
     const setStr = (key, v) => patch(key, v);
+    const changeLang = async (next) => {
+        setLang(next);
+        await patch("language", next);
+    };
     // ---- actions ----
     const run = SP_REACT.useCallback(async (label, fn, okMsg) => {
         setBusy(label);
@@ -298,18 +491,30 @@ function Content() {
             return res;
         }
         catch (e) {
-            toast("OnionDeck error", e?.message ? String(e.message) : String(e));
+            toast(t("errorTitle"), e?.message ? String(e.message) : String(e));
             return null;
         }
         finally {
             setBusy(null);
             refresh();
         }
-    }, [refresh]);
-    const doConnect = () => run("connect", () => connect(), "Connecting…").then((r) => {
-        if (r && r.ok === false)
-            toast("OnionHop", "Connection did not complete; see logs");
-    });
+    }, [refresh, t]);
+    const doConnect = async () => {
+        if (mode === "tun" && !sudoReady && !isRoot) {
+            const pw = await showPasswordModal(t);
+            if (pw === null)
+                return;
+            const res = await run("sudo", () => setSudoPassword(pw));
+            if (!res || !res.ok) {
+                toast(t("errorTitle"), String(res?.note ?? "sudo"));
+                return;
+            }
+            setSudoReady(true);
+        }
+        const res = await run("connect", () => connect(), t("connectingToast"));
+        if (res && res.ok === false)
+            toast("OnionHop", t("connectFail"));
+    };
     const loadLogs = async () => {
         try {
             setLogs(await getLogs(120));
@@ -318,33 +523,56 @@ function Content() {
             /* noop */
         }
     };
+    const changeBridgeSource = async (src) => {
+        await setStr("bridge_source", src);
+        const res = await run("bridgeSource", () => setBridgeSource(src));
+        if (src === "vpn-russia" && res && !res.vpn_russia_count) {
+            const upd = await run("vpn", () => updateVpnRussiaBridges(), t("vpnUpdated"));
+            if (!upd || !upd.ok)
+                toast("OnionDeck", t("vpnFailed"));
+        }
+        loadBridgesInfo();
+    };
     const connected = status.connected;
     const engine = settings.engine ?? "auto";
     const mode = settings.mode ?? "proxy";
     const proxyScope = settings.proxy_scope ?? "local";
-    const newnymSupported = engine !== "arti"; // Arti has no classic NEWNYM
-    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsxs(DFL.PanelSection, { title: "OnionHop", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, width: "100%" }, children: [SP_JSX.jsx("div", { style: {
-                                        width: 12,
-                                        height: 12,
-                                        borderRadius: 6,
-                                        background: connected ? "#5fbf5f" : status.connecting ? "#e0b030" : "#888",
-                                    } }), SP_JSX.jsxs("div", { style: { flex: 1 }, children: [SP_JSX.jsx("div", { style: { fontWeight: 600 }, children: connected ? "Connected" : status.connecting ? "Connecting…" : "Disconnected" }), SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.7 }, children: [status.connection_status, status.ip ? ` · IP ${status.ip}` : ""] })] }), busy ? SP_JSX.jsx(DFL.Spinner, { width: 18, height: 18 }) : null] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.8, lineHeight: 1.5 }, children: [SP_JSX.jsxs("div", { children: ["Tor SOCKS: ", SP_JSX.jsx("code", { children: status.socks }), " ", status.socks_open ? "✓" : "✗"] }), SP_JSX.jsxs("div", { children: ["Tor HTTP: ", SP_JSX.jsx("code", { children: status.http ?? "off" }), " ", status.http ? (status.http_open ? "✓" : "✗") : ""] }), status.tor_control_available ? (SP_JSX.jsxs("div", { children: ["Tor control: \u2713 ", status.tor_version ?? "", " ", status.tor_bootstrap != null ? `· bootstrap ${status.tor_bootstrap}%` : ""] })) : (SP_JSX.jsxs("div", { children: ["Tor control: ", status.tor_control_error ? "n/a" : "…"] })), status.tor_control_available ? (SP_JSX.jsxs("div", { children: ["\u2193 ", fmtBytes(status.bytes_read), " \u00B7 \u2191 ", fmtBytes(status.bytes_written)] })) : null, SP_JSX.jsxs("div", { children: ["OnionHop CLI: ", status.cli_running ? "running" : status.cli_found ? "found" : "not found", status.cli_version ? ` · ${status.cli_version}` : ""] })] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: connected ? () => run("disconnect", disconnect, "Disconnected") : doConnect, children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [connected ? SP_JSX.jsx(FaPowerOff, {}) : SP_JSX.jsx(FaShip, {}), connected ? "Disconnect" : "Connect to Tor"] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy || !connected || !newnymSupported, onClick: () => run("newnym", newIdentity, "Requested a new Tor identity"), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaRandom, {}), " New Identity (new circuit)"] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("restart", restart, "Reconnecting…"), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaSyncAlt, {}), " Reconnect"] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("test", async () => { const r = await testTorConnection(); toast("Tor test", r.ok ? "SOCKS5 CONNECT + control OK" : `check failed: socks=${r.socks_open} connect=${r.socks_connect}`); return r; }), children: "Test Tor connection" }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: "Connection", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "Smart Connect", description: "Auto-pick the best route & bridges for your network", checked: !!settings.smart_connect, onChange: (v) => setBool("smart_connect", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Mode", rgOptions: MODES, selectedOption: mode, onChange: (o) => setStr("mode", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Tor engine", description: "Arti has no NEWNYM; reconnect to rotate. ArtiHop = faster 2-hop.", rgOptions: ENGINES, selectedOption: engine, onChange: (o) => setStr("engine", String(o.data)) }) }), mode === "proxy" ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Proxy scope", description: "On Steam Deck 'local only' + Steam proxy settings is safest; TUN routes everything.", rgOptions: PROXY_SCOPES, selectedOption: proxyScope, onChange: (o) => setStr("proxy_scope", String(o.data)) }) })) : (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "TUN stack", rgOptions: TUN_STACKS, selectedOption: settings.tun_stack ?? "gvisor", onChange: (o) => setStr("tun_stack", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "TUN core", rgOptions: TUN_CORES, selectedOption: settings.tun_core ?? "sing-box", onChange: (o) => setStr("tun_core", String(o.data)) }) })] })), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "Use bridges", description: "For censored networks", checked: !!settings.bridges, onChange: (v) => setBool("bridges", v) }) }), settings.bridges ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Bridge type", rgOptions: BRIDGE_TYPES, selectedOption: settings.bridge_type ?? "automatic", onChange: (o) => setStr("bridge_type", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Bridge source", rgOptions: BRIDGE_SOURCES, selectedOption: settings.bridge_source ?? "auto", onChange: (o) => setStr("bridge_source", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: "SNI / fronts", description: "comma-separated hosts for snowflake/meek/webtunnel", children: SP_JSX.jsx(DFL.TextField, { value: sniDraft, onChange: (e) => { setSniDraft(e.target.value); }, onBlur: () => setStr("sni", sniDraft) }) }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "DNS-over-Tor provider", rgOptions: DNS_PROVIDERS, selectedOption: settings.dns ?? "auto", onChange: (o) => setStr("dns", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "Full DNS-over-Tor (.onion DNS proxy)", description: "needs admin", checked: !!settings.onion_dns_proxy, onChange: (v) => setBool("onion_dns_proxy", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "Snowflake AMP fronting", checked: !!settings.snowflake_amp, onChange: (v) => setBool("snowflake_amp", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: "Exit country", description: "'auto' or ISO code, e.g. de, us, nl. Applied live while connected.", children: SP_JSX.jsx(DFL.TextField, { value: exitDraft, onChange: (e) => setExitDraft(e.target.value), onBlur: () => { const v = exitDraft.trim() || "auto"; setStr("exit_country", v); } }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy || !connected, onClick: () => run("exit", () => setExitCountry(exitDraft.trim() || "auto")), children: "Apply exit country now" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: "Entry country", description: "'auto' or ISO code. Classic engine; ignored with bridges.", children: SP_JSX.jsx(DFL.TextField, { value: entryDraft, onChange: (e) => setEntryDraft(e.target.value), onBlur: () => setStr("entry_country", entryDraft.trim() || "auto") }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: "Pinned exit relay (40-hex fingerprint)", description: "optional, Classic engine", children: SP_JSX.jsx(DFL.TextField, { value: exitFpDraft, onChange: (e) => setExitFpDraft(e.target.value), onBlur: () => setStr("exit_fingerprint", exitFpDraft.trim()) }) }) }), mode === "proxy" ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "System proxy", description: "OnionHop sets the OS proxy while connected (Proxy mode, 'system' scope).", checked: !!status.system_proxy, disabled: !connected || proxyScope === "local", onChange: (v) => run("proxy", () => setSystemProxy(v)) }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "Share proxy on LAN", description: "listen on all interfaces", checked: !!settings.lan, onChange: (v) => setBool("lan", v) }) }), settings.lan ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: "LAN interface", description: "e.g. wlan0; empty = all", children: SP_JSX.jsx(DFL.TextField, { value: lanIfaceDraft, onChange: (e) => setLanIfaceDraft(e.target.value), onBlur: () => setStr("lan_interface", lanIfaceDraft.trim()) }) }) })) : null] }), SP_JSX.jsxs(DFL.PanelSection, { title: "Volunteer as Snowflake proxy", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: 12, opacity: 0.75 }, children: "Help censored users reach Tor. Independent of your own connection." }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: "Capacity", description: "max concurrent clients; 0 = unlimited", children: SP_JSX.jsx(DFL.TextField, { value: sfCapacity, mustBeNumeric: true, onChange: (e) => setSfCapacity(e.target.value) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("sf-start", () => snowflakeStart(parseInt(sfCapacity || "0", 10) || 0), "Snowflake proxy started"), children: "Start" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("sf-stop", snowflakeStop, "Snowflake proxy stopped"), children: "Stop" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("sf-status", async () => { const r = await snowflakeStatus(); toast("Snowflake", r.running ? "serving" : "not running"); return r; }), children: "Status" }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: "Bridges & setup", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("scan", () => scanBridges(String(settings.bridge_type && settings.bridge_type !== "automatic" ? settings.bridge_type : "obfs4"), 200), "Bridge scan started"), children: "Scan bridges" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("upd-bridges", updateBridges, "Bridges updated"), children: "Update bridges" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("deps", ensureDeps, "Dependencies checked"), children: "Ensure Tor dependencies" }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: "OnionHop program", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75, lineHeight: 1.5 }, children: [info.cli_found ? `CLI: ${info.cli_path}` : "OnionHopV3.Cli not found", info.arch ? ` · ${info.arch}` : "", info.onionhop_data_dir ? SP_JSX.jsxs("div", { children: ["data: ", info.onionhop_data_dir] }) : null] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: "OnionHopV3.Cli path", description: "leave empty to autodetect", children: SP_JSX.jsx(DFL.TextField, { value: cliPathDraft, onChange: (e) => setCliPathDraft(e.target.value) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: async () => { await setCliPath(cliPathDraft.trim()); await loadInfo(); toast("OnionDeck", "CLI path set"); }, children: "Save path & re-detect" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("detect", async () => { const r = await detectCli(); await loadInfo(); return r; }), children: "Re-detect OnionHop" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("install", installOnionhop, "OnionHop CLI install attempted").then(loadInfo), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaDownload, {}), " Install / update OnionHop CLI"] }) }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: "Logs", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "Show log", checked: showLogs, onChange: (v) => { setShowLogs(v); if (v)
-                                loadLogs(); } }) }), showLogs ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: loadLogs, children: "Refresh log" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: logs.join("\n") || "(no output)" }) })] })) : null] })] }));
+    const bridgeSource = String(settings.bridge_source ?? "auto");
+    const customBridgeSource = bridgeSource === "custom" || bridgeSource === "vpn-russia";
+    const newnymSupported = engine !== "arti";
+    const vpnCount = Number(bridgeInfo.vpn_russia_count ?? 0);
+    const customCount = Number(bridgeInfo.custom_count ?? 0);
+    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSection, { title: t("appName"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("language"), rgOptions: opts.languages, selectedOption: lang, onChange: (o) => changeLang(String(o.data)) }) }) }), SP_JSX.jsxs(DFL.PanelSection, { title: t("statusTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, width: "100%" }, children: [SP_JSX.jsx("div", { style: { width: 12, height: 12, borderRadius: 6, background: connected ? "#5fbf5f" : status.connecting ? "#e0b030" : "#888" } }), SP_JSX.jsxs("div", { style: { flex: 1 }, children: [SP_JSX.jsx("div", { style: { fontWeight: 600 }, children: connected ? t("connected") : status.connecting ? t("connecting") : t("disconnected") }), SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.7 }, children: [status.connection_status, status.ip ? ` · IP ${status.ip}` : ""] })] }), busy ? SP_JSX.jsx(DFL.Spinner, { width: 18, height: 18 }) : null] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.8, lineHeight: 1.5 }, children: [SP_JSX.jsxs("div", { children: [SP_JSX.jsx("code", { children: t("torSocks") }), ": ", SP_JSX.jsx("code", { children: status.socks }), " ", status.socks_open ? "✓" : "✗"] }), SP_JSX.jsxs("div", { children: [SP_JSX.jsx("code", { children: t("torHttp") }), ": ", SP_JSX.jsx("code", { children: status.http ?? "off" }), " ", status.http ? (status.http_open ? "✓" : "✗") : ""] }), status.tor_control_available ? (SP_JSX.jsxs("div", { children: [t("torControl"), ": \u2713 ", status.tor_version ?? "", " ", status.tor_bootstrap != null ? `· ${t("bootstrap")} ${status.tor_bootstrap}%` : ""] })) : (SP_JSX.jsxs("div", { children: [t("torControl"), ": ", status.tor_control_error ? t("unavailable") : "…"] })), status.tor_control_available ? SP_JSX.jsxs("div", { children: ["\u2193 ", fmtBytes(status.bytes_read), " \u00B7 \u2191 ", fmtBytes(status.bytes_written)] }) : null, SP_JSX.jsxs("div", { children: [t("cli"), ": ", status.cli_running ? t("running") : status.cli_found ? t("found") : t("notFound"), status.cli_version ? ` · ${status.cli_version}` : ""] })] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: connected ? () => run("disconnect", disconnect, t("disconnectedToast")) : doConnect, children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [connected ? SP_JSX.jsx(FaPowerOff, {}) : SP_JSX.jsx(FaShip, {}), connected ? t("disconnect") : t("connect")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy || !connected || !newnymSupported, onClick: () => run("newnym", newIdentity, t("identityToast")), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaRandom, {}), " ", t("newIdentity")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("restart", restart, t("reconnectingToast")), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaSyncAlt, {}), " ", t("reconnect")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("test", async () => {
+                                const r = await testTorConnection();
+                                toast("Tor", r.ok ? t("torTestOk") : `${t("torTestFail")}: socks=${r.socks_open} connect=${r.socks_connect}`);
+                                return r;
+                            }), children: t("testTor") }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("connectionTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("smartConnect"), description: t("smartConnectDesc"), checked: !!settings.smart_connect, onChange: (v) => setBool("smart_connect", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("mode"), rgOptions: opts.modes, selectedOption: mode, onChange: (o) => setStr("mode", String(o.data)) }) }), mode === "tun" ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75, display: "flex", alignItems: "center", gap: 8 }, children: [SP_JSX.jsx(FaKey, {}), " ", t("sudoNote"), " ", sudoReady || isRoot ? `✓ ${t("sudoReady")}` : ""] }) })) : null, mode === "tun" && sudoReady && !isRoot ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: async () => {
+                                const pw = await showPasswordModal(t);
+                                if (pw !== null) {
+                                    const r = await run("sudo", () => setSudoPassword(pw));
+                                    if (r?.ok)
+                                        setSudoReady(true);
+                                }
+                            }, children: t("sudoChange") }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("engine"), description: t("engineDesc"), rgOptions: opts.engines, selectedOption: engine, onChange: (o) => setStr("engine", String(o.data)) }) }), mode === "proxy" ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("proxyScope"), description: t("proxyScopeDesc"), rgOptions: opts.scopes, selectedOption: proxyScope, onChange: (o) => setStr("proxy_scope", String(o.data)) }) })) : (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("tunStack"), rgOptions: opts.tunStacks, selectedOption: settings.tun_stack ?? "gvisor", onChange: (o) => setStr("tun_stack", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("tunCore"), rgOptions: opts.tunCores, selectedOption: settings.tun_core ?? "sing-box", onChange: (o) => setStr("tun_core", String(o.data)) }) })] })), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("bridges"), description: t("bridgesDesc"), checked: !!settings.bridges || customBridgeSource, disabled: customBridgeSource, onChange: (v) => setBool("bridges", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("bridgeSource"), rgOptions: opts.bridgeSources, selectedOption: bridgeSource, onChange: (o) => changeBridgeSource(String(o.data)) }) }), bridgeSource === "vpn-russia" ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75 }, children: [t("vpnInfo"), SP_JSX.jsxs("div", { children: [t("bridgesLoaded"), ": ", vpnCount || t("bridgesNone")] })] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("vpn", () => updateVpnRussiaBridges(), t("vpnUpdated")).then(loadBridgesInfo), children: t("updateVpn") }) })] })) : null, bridgeSource === "custom" ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75 }, children: [t("customInfo"), SP_JSX.jsxs("div", { children: [t("bridgesLoaded"), ": ", customCount] })] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("customLabel"), description: t("customInfo"), children: SP_JSX.jsx("textarea", { value: customDraft, rows: 8, spellCheck: false, onChange: (e) => setCustomDraft(e.target.value), style: { width: "100%", boxSizing: "border-box", background: "#111", color: "#ddd", border: "1px solid #444", borderRadius: 4, fontFamily: "monospace", fontSize: 11 } }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("custom", () => setCustomBridges(customDraft), `${t("savedBridges")}: ${customCount}`).then(loadBridgesInfo), children: t("saveCustom") }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("bridgeType"), rgOptions: opts.bridgeTypes, selectedOption: settings.bridge_type ?? "automatic", onChange: (o) => setStr("bridge_type", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("sniFronts"), description: t("sniDesc"), children: SP_JSX.jsx(DFL.TextField, { value: sniDraft, onChange: (e) => setSniDraft(e.target.value), onBlur: () => setStr("sni", sniDraft) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("dnsProvider"), rgOptions: opts.dns, selectedOption: settings.dns ?? "auto", onChange: (o) => setStr("dns", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("onionDns"), description: t("onionDnsDesc"), checked: !!settings.onion_dns_proxy, onChange: (v) => setBool("onion_dns_proxy", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("snowflakeAmp"), checked: !!settings.snowflake_amp, onChange: (v) => setBool("snowflake_amp", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("exitCountry"), description: t("exitCountryDesc"), children: SP_JSX.jsx(DFL.TextField, { value: exitDraft, onChange: (e) => setExitDraft(e.target.value), onBlur: () => { const v = exitDraft.trim() || "auto"; setStr("exit_country", v); } }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy || !connected, onClick: () => run("exit", () => setExitCountry(exitDraft.trim() || "auto")), children: t("applyExit") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("entryCountry"), description: t("entryCountryDesc"), children: SP_JSX.jsx(DFL.TextField, { value: entryDraft, onChange: (e) => setEntryDraft(e.target.value), onBlur: () => setStr("entry_country", entryDraft.trim() || "auto") }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("exitFingerprint"), description: t("exitFingerprintDesc"), children: SP_JSX.jsx(DFL.TextField, { value: exitFpDraft, onChange: (e) => setExitFpDraft(e.target.value), onBlur: () => setStr("exit_fingerprint", exitFpDraft.trim()) }) }) }), mode === "proxy" ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("systemProxy"), description: t("systemProxyDesc"), checked: !!status.system_proxy, disabled: !connected || proxyScope === "local", onChange: (v) => run("proxy", () => setSystemProxy(v)) }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("lanShare"), description: t("lanShareDesc"), checked: !!settings.lan, onChange: (v) => setBool("lan", v) }) }), settings.lan ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("lanInterface"), description: t("lanInterfaceDesc"), children: SP_JSX.jsx(DFL.TextField, { value: lanIfaceDraft, onChange: (e) => setLanIfaceDraft(e.target.value), onBlur: () => setStr("lan_interface", lanIfaceDraft.trim()) }) }) })) : null] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("snowflakeTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: 12, opacity: 0.75 }, children: t("snowflakeInfo") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("capacity"), description: t("capacityDesc"), children: SP_JSX.jsx(DFL.TextField, { value: sfCapacity, mustBeNumeric: true, onChange: (e) => setSfCapacity(e.target.value) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("sf-start", () => snowflakeStart(parseInt(sfCapacity || "0", 10) || 0), t("sfStarted")), children: t("start") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("sf-stop", snowflakeStop, t("sfStopped")), children: t("stop") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("sf-status", async () => {
+                                const r = await snowflakeStatus();
+                                toast("Snowflake", r.running ? t("serving") : t("notRunning"));
+                                return r;
+                            }), children: t("status") }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("bridgesSetup"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("scan", () => scanBridges(String(settings.bridge_type && settings.bridge_type !== "automatic" ? settings.bridge_type : "obfs4"), 200), t("scanStarted")), children: t("scanBridges") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("upd-bridges", updateBridges, t("bridgesUpdated")), children: t("updateBridges") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("deps", ensureDeps, t("depsChecked")), children: t("ensureDeps") }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("programTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75, lineHeight: 1.5 }, children: [info.cli_found ? `CLI: ${info.cli_path}` : t("notFound"), info.arch ? ` · ${info.arch}` : "", info.onionhop_data_dir ? SP_JSX.jsxs("div", { children: [t("dataDir"), ": ", info.onionhop_data_dir] }) : null] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("cliPath"), description: t("cliPathDesc"), children: SP_JSX.jsx(DFL.TextField, { value: cliPathDraft, onChange: (e) => setCliPathDraft(e.target.value) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: async () => {
+                                await setCliPath(cliPathDraft.trim());
+                                await loadInfo();
+                                toast("OnionDeck", t("pathSet"));
+                            }, children: t("saveDetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("detect", async () => { const r = await detectCli(); await loadInfo(); return r; }), children: t("redetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("install", installOnionhop, t("installAttempt")).then(loadInfo), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaDownload, {}), " ", t("installCli")] }) }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("logsTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("showLog"), checked: showLogs, onChange: (v) => { setShowLogs(v); if (v)
+                                loadLogs(); } }) }), showLogs ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: loadLogs, children: t("refreshLog") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: logs.join("\n") || t("noOutput") }) })] })) : null] })] }));
 }
-// ---------------------------------------------------------------------------
-// Plugin
-// ---------------------------------------------------------------------------
-var index = definePlugin(() => {
-    return {
-        name: "OnionDeck",
-        titleView: SP_JSX.jsx("div", { className: DFL.staticClasses.Title, children: "OnionDeck" }),
-        content: SP_JSX.jsx(Content, {}),
-        icon: SP_JSX.jsx(FaShip, {}),
-        onDismount() {
-            /* listeners removed in Content cleanup */
-        },
-    };
-});
+var index = definePlugin(() => ({
+    name: "OnionDeck",
+    titleView: SP_JSX.jsx("div", { className: DFL.staticClasses.Title, children: "OnionDeck" }),
+    content: SP_JSX.jsx(Content, {}),
+    icon: SP_JSX.jsx(FaShip, {}),
+    onDismount() {
+        /* listeners removed in Content cleanup */
+    },
+}));
 
 export { index as default };
 //# sourceMappingURL=index.js.map

@@ -10,6 +10,7 @@ server to verify cookie auth + GETINFO parsing + NEWNYM, and checks SOCKS5
 greeting/CONNECT framing. None of this requires a Steam Deck or Tor.
 """
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -131,7 +132,42 @@ def test_build_connect_args():
     for flag in ("--mode tun", "--tun-stack gvisor", "--bridges on", "--bridge-type snowflake",
                  "--exit de", "--engine classic", "--lan on", "--lan-interface wlan0", "--sni a.com,b.com"):
         assert flag in " ".join(b), (flag, b)
-    print("✓ connect flag mapping")
+    # plugin-level lists map onto OnionHop's "Custom list" source and force bridges on
+    for src in ("vpn-russia", "custom"):
+        c = main.build_connect_args({"bridge_source": src, "bridges": False})
+        assert "--bridges on" in " ".join(c), c
+        assert "--bridge-source custom" in " ".join(c), c
+
+    lines = main.parse_bridge_lines(
+        "# comment\n\nabfs4 garbage line\n"
+        "obfs4 185.177.207.152:8443 A9C8833F3819D9D08B863225DE198D8D486C67AA cert=AAA iat-mode=0\n"
+        "109.105.109.163:29001 4C331FA9B3D1D6D8FB0D8FBBF0C259C360D97E6A\n"
+        "obfs4 185.177.207.152:8443 A9C8833F3819D9D08B863225DE198D8D486C67AA cert=AAA iat-mode=0\n"
+    )
+    assert len(lines) == 2 and lines[0].startswith("obfs4"), lines
+    assert main.mirror_urls("https://x/y")[0] == "https://x/y"
+    assert len(main.mirror_urls("https://x/y")) == len(main.DOWNLOAD_MIRRORS)
+    print("✓ connect flags, bridge parsing and mirrors")
+
+
+async def test_bridge_lists_and_sudo():
+    p = main.Plugin()
+    p._settings = dict(main.DEFAULT_SETTINGS)
+    r = await p.set_custom_bridges(
+        "# comment\nobfs4 185.177.207.152:8443 A9C8833F3819D9D08B863225DE198D8D486C67AA cert=AAA iat-mode=0\n"
+        "not a bridge\n"
+    )
+    assert r["ok"] and r["count"] == 1, r
+    src = await p.set_bridge_source("custom")
+    assert src["source"] == "custom", src
+    with open(p._onionhop_settings_file(), encoding="utf-8") as f:
+        oh = json.load(f)
+    assert oh["BridgeSourceMode"] == "Custom list", oh
+    assert "obfs4 185.177.207.152" in oh["CustomBridges"], oh
+    assert "--bridge-source custom" in " ".join(main.build_connect_args(p._settings))
+    st = await p.get_sudo_status()
+    assert isinstance(st.get("ready"), bool), st
+    print("✓ bridge lists + sudo status")
 
 
 async def main_async():
@@ -139,6 +175,7 @@ async def main_async():
     await test_manager()
     await test_tor_control()
     await test_socks5_framing()
+    await test_bridge_lists_and_sudo()
     print("\nALL TESTS PASSED")
 
 

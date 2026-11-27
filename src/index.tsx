@@ -1,23 +1,27 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ButtonItem,
+  ConfirmModal,
   DropdownItem,
   Field,
   PanelSection,
   PanelSectionRow,
   Spinner,
-  ToggleField,
   TextField,
+  ToggleField,
+  showModal,
   staticClasses,
+  type ShowModalResult,
 } from "@decky/ui";
 import { addEventListener, removeEventListener, callable, definePlugin, toaster } from "@decky/api";
-import { FaShip, FaSyncAlt, FaPowerOff, FaRandom, FaDownload } from "react-icons/fa";
+import { FaShip, FaSyncAlt, FaPowerOff, FaRandom, FaDownload, FaKey } from "react-icons/fa";
 
 // ---------------------------------------------------------------------------
 // Backend callables (Python `Plugin` methods)
 // ---------------------------------------------------------------------------
 
 type AnyObj = Record<string, any>;
+type Lang = "ru" | "en";
 
 const getStatus = callable<[], AnyObj>("get_status");
 const getSettings = callable<[], AnyObj>("get_settings");
@@ -40,6 +44,12 @@ const ensureDeps = callable<[], AnyObj>("ensure_deps");
 const installOnionhop = callable<[], AnyObj>("install_onionhop");
 const testTorConnection = callable<[], AnyObj>("test_tor_connection");
 const getLogs = callable<[limit?: number], string[]>("get_logs");
+const getSudoStatus = callable<[], AnyObj>("get_sudo_status");
+const setSudoPassword = callable<[password: string], AnyObj>("set_sudo_password");
+const setBridgeSource = callable<[source: string], AnyObj>("set_bridge_source");
+const getBridgesInfo = callable<[], AnyObj>("get_bridges_info");
+const updateVpnRussiaBridges = callable<[], AnyObj>("update_vpn_russia_bridges");
+const setCustomBridges = callable<[text: string], AnyObj>("set_custom_bridges");
 
 // ---------------------------------------------------------------------------
 // Status shape
@@ -102,61 +112,193 @@ const EMPTY_STATUS: OnionStatus = {
 };
 
 // ---------------------------------------------------------------------------
-// Options
+// i18n: [English, Русский]
 // ---------------------------------------------------------------------------
 
-const ENGINES = [
-  { data: "auto", label: "Auto (Smart Connect)" },
-  { data: "classic", label: "Classic (tor)" },
-  { data: "arti", label: "Arti" },
-  { data: "artihop", label: "ArtiHop (fast 2-hop)" },
-];
-const MODES = [
-  { data: "proxy", label: "Proxy mode (no admin)" },
-  { data: "tun", label: "TUN / VPN mode (admin, all traffic)" },
-];
-const PROXY_SCOPES = [
-  { data: "local", label: "Local only — don't touch system proxy" },
-  { data: "socks", label: "System SOCKS for browsers/.onion" },
-  { data: "system", label: "System-wide proxy" },
-];
-const BRIDGE_TYPES = [
-  { data: "automatic", label: "Automatic" },
-  { data: "obfs4", label: "obfs4" },
-  { data: "snowflake", label: "Snowflake" },
-  { data: "webtunnel", label: "WebTunnel" },
-  { data: "conjure", label: "Conjure" },
-  { data: "meek-azure", label: "meek-azure" },
-  { data: "dnstt", label: "dnstt (DNS tunnel)" },
-  { data: "vanilla", label: "vanilla" },
-  { data: "custom", label: "custom (saved lines)" },
-];
-const BRIDGE_SOURCES = [
-  { data: "auto", label: "Auto" },
-  { data: "online", label: "Online (Tor bridge service)" },
-  { data: "collector", label: "OnionHop Bridges Collector" },
-  { data: "offline", label: "Offline (bundled)" },
-  { data: "custom", label: "Custom list" },
-];
-const DNS_PROVIDERS = [
-  { data: "auto", label: "Auto" },
-  { data: "cloudflare", label: "Cloudflare" },
-  { data: "quad9", label: "Quad9" },
-  { data: "adguard", label: "AdGuard" },
-  { data: "mullvad", label: "Mullvad" },
-  { data: "opendns", label: "OpenDNS" },
-  { data: "google", label: "Google" },
-  { data: "custom", label: "Custom DoH" },
-];
-const TUN_STACKS = [
-  { data: "gvisor", label: "gVisor (default on Linux)" },
-  { data: "mixed", label: "Mixed" },
-  { data: "system", label: "System" },
-];
-const TUN_CORES = [
-  { data: "sing-box", label: "sing-box" },
-  { data: "xray", label: "Xray" },
-];
+const L: Record<string, [string, string]> = {
+  appName: ["OnionDeck", "OnionDeck"],
+  language: ["Language", "Язык"],
+  english: ["English", "English"],
+  russian: ["Russian", "Русский"],
+  statusTitle: ["OnionHop", "OnionHop"],
+  connected: ["Connected", "Подключено"],
+  connecting: ["Connecting…", "Подключение…"],
+  disconnected: ["Disconnected", "Отключено"],
+  torSocks: ["Tor SOCKS", "Tor SOCKS"],
+  torHttp: ["Tor HTTP", "Tor HTTP"],
+  torControl: ["Tor control", "Управление Tor"],
+  unavailable: ["n/a", "нет"],
+  bootstrap: ["bootstrap", "инициализация"],
+  traffic: ["traffic", "трафик"],
+  cli: ["OnionHop CLI", "OnionHop CLI"],
+  running: ["running", "запущен"],
+  found: ["found", "найден"],
+  notFound: ["not found", "не найден"],
+  connect: ["Connect to Tor", "Подключиться к Tor"],
+  disconnect: ["Disconnect", "Отключиться"],
+  reconnect: ["Reconnect", "Переподключиться"],
+  newIdentity: ["New Identity (new circuit)", "Новая личность (новый маршрут)"],
+  testTor: ["Test Tor connection", "Проверить соединение Tor"],
+  connectingToast: ["Connecting…", "Подключение…"],
+  disconnectedToast: ["Disconnected", "Отключено"],
+  reconnectingToast: ["Reconnecting…", "Переподключение…"],
+  identityToast: ["Requested a new Tor identity", "Запрошена новая личность Tor"],
+  connectFail: ["Connection did not complete; see logs", "Подключение не завершилось — смотрите логи"],
+  torTestOk: ["SOCKS5 CONNECT + control OK", "SOCKS5 CONNECT и управление Tor — OK"],
+  torTestFail: ["check failed", "проверка не пройдена"],
+  connectionTitle: ["Connection", "Подключение"],
+  smartConnect: ["Smart Connect", "Умное подключение"],
+  smartConnectDesc: ["Auto-pick the best route & bridges for your network", "Автоматически выбрать лучший маршрут и мосты для сети"],
+  mode: ["Mode", "Режим"],
+  proxyMode: ["Proxy mode (no admin)", "Прокси (без прав администратора)"],
+  tunMode: ["TUN / VPN mode (admin, all traffic)", "TUN / VPN (весь трафик, нужны права)"],
+  sudoNote: ["TUN mode needs root/sudo. Enter your password on connect.", "Для TUN нужны права root/sudo. Пароль запросится при подключении."],
+  sudoReady: ["Password accepted", "Пароль принят"],
+  sudoChange: ["Change password", "Изменить пароль"],
+  engine: ["Tor engine", "Движок Tor"],
+  engineDesc: ["Arti has no NEWNYM; reconnect to rotate. ArtiHop = fast 2-hop.", "Arti не поддерживает NEWNYM — переподключитесь. ArtiHop — быстрый 2-хоп."],
+  proxyScope: ["Proxy scope", "Область прокси"],
+  proxyScopeDesc: ["On Steam Deck 'local only' + Steam proxy is safest; TUN routes everything.", "На Steam Deck безопаснее 'только локально' + прокси Steam; TUN маршрутизирует весь трафик."],
+  scopeLocal: ["Local only — don't touch system proxy", "Только локально — не трогать системный прокси"],
+  scopeSocks: ["System SOCKS for browsers/.onion", "Системный SOCKS для браузера/.onion"],
+  scopeSystem: ["System-wide proxy", "Системный прокси"],
+  tunStack: ["TUN stack", "Стек TUN"],
+  tunCore: ["TUN core", "Ядро TUN"],
+  bridges: ["Use bridges", "Использовать мосты"],
+  bridgesDesc: ["For censored networks", "Для сетей с цензурой"],
+  bridgeType: ["Bridge type", "Тип моста"],
+  bridgeSource: ["Bridge list", "Список мостов"],
+  sniFronts: ["SNI / fronts", "SNI / фронты"],
+  sniDesc: ["comma-separated hosts for snowflake/meek/webtunnel", "хосты через запятую для snowflake/meek/webtunnel"],
+  dnsProvider: ["DNS-over-Tor provider", "Провайдер DNS-through-Tor"],
+  onionDns: ["Full DNS-over-Tor (.onion DNS proxy)", "Полный DNS-through-Tor (.onion DNS-прокси)"],
+  onionDnsDesc: ["needs admin", "нужны права администратора"],
+  snowflakeAmp: ["Snowflake AMP fronting", "Snowflake AMP fronting"],
+  exitCountry: ["Exit country", "Выходная страна"],
+  exitCountryDesc: ["'auto' or ISO code, e.g. de, us. Applied live.", "'auto' или код ISO, например de, us. Применяется сразу."],
+  applyExit: ["Apply exit country now", "Применить страну выхода"],
+  entryCountry: ["Entry country", "Входная страна"],
+  entryCountryDesc: ["'auto' or ISO code. Classic engine; ignored with bridges.", "'auto' или код ISO. Движок Classic; игнорируется с мостами."],
+  exitFingerprint: ["Pinned exit relay (40-hex fingerprint)", "Закреплённый выходной узел (40 hex)"],
+  exitFingerprintDesc: ["optional, Classic engine", "необязательно, движок Classic"],
+  systemProxy: ["System proxy", "Системный прокси"],
+  systemProxyDesc: ["OnionHop sets the OS proxy while connected (Proxy mode, 'system' scope).", "OnionHop ставит системный прокси во время подключения (режим Proxy, область 'system')."],
+  lanShare: ["Share proxy on LAN", "Делиться прокси в LAN"],
+  lanShareDesc: ["listen on all interfaces", "слушать на всех интерфейсах"],
+  lanInterface: ["LAN interface", "Интерфейс LAN"],
+  lanInterfaceDesc: ["e.g. wlan0; empty = all", "например wlan0; пусто = все"],
+  sourceAuto: ["Auto", "Авто"],
+  sourceOnline: ["Online (Tor bridge service)", "Онлайн (служба мостов Tor)"],
+  sourceCollector: ["OnionHop collector", "Коллектор OnionHop"],
+  sourceOffline: ["Offline (bundled)", "Офлайн (встроенные)"],
+  sourceVpnRussia: ["VPN RUSSIA (igareck TOR-BRIDGES)", "VPN RUSSIA (igareck TOR-BRIDGES)"],
+  sourceCustom: ["CUSTOM LIST (my bridges)", "CUSTOM LIST (мои мосты)"],
+  vpnInfo: ["Bridges from github.com/igareck/vpn-configs-for-russia (TOR-BRIDGES).", "Мосты из github.com/igareck/vpn-configs-for-russia (TOR-BRIDGES)."],
+  updateVpn: ["Update VPN RUSSIA list", "Обновить список VPN RUSSIA"],
+  bridgesLoaded: ["loaded", "загружено"],
+  bridgesNone: ["not loaded yet", "ещё не загружено"],
+  customInfo: ["Paste your own bridge lines (one per line), then save.", "Вставьте свои строки мостов (по одной на строку) и сохраните."],
+  customLabel: ["My bridge list", "Мой список мостов"],
+  saveCustom: ["Save bridge list", "Сохранить список мостов"],
+  savedBridges: ["bridge lines saved", "строк мостов сохранено"],
+  snowflakeTitle: ["Volunteer as Snowflake proxy", "Стать Snowflake-прокси"],
+  snowflakeInfo: ["Help censored users reach Tor. Independent of your own connection.", "Помогите пользователям с цензурой выйти в Tor. Не зависит от вашего соединения."],
+  capacity: ["Capacity", "Ёмкость"],
+  capacityDesc: ["max concurrent clients; 0 = unlimited", "макс. одновременных клиентов; 0 = без ограничений"],
+  start: ["Start", "Запустить"],
+  stop: ["Stop", "Остановить"],
+  status: ["Status", "Статус"],
+  serving: ["serving", "работает"],
+  notRunning: ["not running", "не запущен"],
+  bridgesSetup: ["Bridges & setup", "Мосты и настройка"],
+  scanBridges: ["Scan bridges", "Сканировать мосты"],
+  updateBridges: ["Update bridges", "Обновить мосты"],
+  ensureDeps: ["Ensure Tor dependencies", "Проверить зависимости Tor"],
+  programTitle: ["OnionHop program", "Программа OnionHop"],
+  cliPath: ["OnionHopV3.Cli path", "Путь к OnionHopV3.Cli"],
+  cliPathDesc: ["leave empty to autodetect", "оставьте пустым для автопоиска"],
+  saveDetect: ["Save path & re-detect", "Сохранить путь и найти"],
+  redetect: ["Re-detect OnionHop", "Найти OnionHop снова"],
+  installCli: ["Install / update OnionHop CLI (mirrors)", "Установить / обновить OnionHop CLI (зеркала)"],
+  installAttempt: ["OnionHop CLI install attempted", "Попытка установки OnionHop CLI"],
+  dataDir: ["data", "данные"],
+  logsTitle: ["Logs", "Логи"],
+  showLog: ["Show log", "Показать лог"],
+  refreshLog: ["Refresh log", "Обновить лог"],
+  noOutput: ["(no output)", "(нет вывода)"],
+  sudoTitle: ["Password for TUN / VPN mode", "Пароль для режима TUN / VPN"],
+  sudoDesc: ["TUN mode re-routes all traffic and needs sudo. The password is used only in memory and is never saved.", "Режим TUN перенаправляет весь трафик и требует sudo. Пароль используется только в памяти и никогда не сохраняется."],
+  passwordLabel: ["Password", "Пароль"],
+  cancel: ["Cancel", "Отмена"],
+  ok: ["OK", "OK"],
+  errorTitle: ["OnionDeck error", "Ошибка OnionDeck"],
+  pathSet: ["CLI path set", "Путь к CLI сохранён"],
+  sfStarted: ["Snowflake proxy started", "Snowflake-прокси запущен"],
+  sfStopped: ["Snowflake proxy stopped", "Snowflake-прокси остановлен"],
+  bridgesUpdated: ["Bridges updated", "Мосты обновлены"],
+  scanStarted: ["Bridge scan started", "Сканирование мостов начато"],
+  depsChecked: ["Dependencies checked", "Зависимости проверены"],
+  vpnUpdated: ["VPN RUSSIA list updated", "Список VPN RUSSIA обновлён"],
+  vpnFailed: ["Could not load VPN RUSSIA bridges", "Не удалось загрузить мосты VPN RUSSIA"],
+};
+
+// ---------------------------------------------------------------------------
+// Password modal (value never persisted)
+// ---------------------------------------------------------------------------
+
+function showPasswordModal(t: (key: string) => string): Promise<string | null> {
+  return new Promise((resolve) => {
+    let value = "";
+    let finished = false;
+    let modal: ShowModalResult;
+    const finish = (v: string | null) => {
+      if (finished) return;
+      finished = true;
+      resolve(v);
+    };
+    const render = () => (
+      <ConfirmModal
+        strTitle={t("sudoTitle")}
+        strDescription={
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div>{t("sudoDesc")}</div>
+            <TextField
+              label={t("passwordLabel")}
+              value={value}
+              bIsPassword
+              onChange={(e) => {
+                value = e.target.value;
+                modal.Update(render());
+              }}
+            />
+          </div>
+        }
+        strOKButtonText={t("ok")}
+        strCancelButtonText={t("cancel")}
+        bDisableBackgroundDismiss={true}
+        onOK={() => {
+          finish(value);
+          modal.Close();
+        }}
+        onCancel={() => {
+          finish(null);
+          modal.Close();
+        }}
+      />
+    );
+    modal = showModal(render(), undefined, { strTitle: t("sudoTitle") });
+    modal.ClosedPromise.then(() => finish(null));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+type Opt = { data: string; label: string };
+function makeOpts(lang: Lang, items: Array<[string, string, string]>): Opt[] {
+  return items.map(([data, en, ru]) => ({ data, label: lang === "ru" ? ru : en }));
+}
 
 function fmtBytes(n: number | null): string {
   if (n == null) return "—";
@@ -183,6 +325,9 @@ function toast(title: string, body: string) {
 // ---------------------------------------------------------------------------
 
 function Content() {
+  const [lang, setLang] = useState<Lang>("ru");
+  const t = useCallback((key: string) => (L[key] ? L[key][lang === "ru" ? 1 : 0] : key), [lang]);
+
   const [status, setStatus] = useState<OnionStatus>(EMPTY_STATUS);
   const [settings, setSettings] = useState<AnyObj>({});
   const [info, setInfo] = useState<AnyObj>({});
@@ -193,15 +338,83 @@ function Content() {
   const [sniDraft, setSniDraft] = useState<string>("");
   const [lanIfaceDraft, setLanIfaceDraft] = useState<string>("");
   const [exitFpDraft, setExitFpDraft] = useState<string>("");
+  const [customDraft, setCustomDraft] = useState<string>("");
+  const [bridgeInfo, setBridgeInfo] = useState<AnyObj>({});
   const [logs, setLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState(false);
   const [sfCapacity, setSfCapacity] = useState<string>("0");
+  const [sudoReady, setSudoReady] = useState(false);
+  const [isRoot, setIsRoot] = useState(false);
+
+  const opts = useMemo(
+    () => ({
+      languages: makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]]),
+      engines: makeOpts(lang, [
+        ["auto", "Auto (Smart Connect)", "Авто (умное подключение)"],
+        ["classic", "Classic (tor)", "Classic (tor)"],
+        ["arti", "Arti", "Arti"],
+        ["artihop", "ArtiHop (fast 2-hop)", "ArtiHop (быстрый 2-хоп)"],
+      ]),
+      modes: makeOpts(lang, [
+        ["proxy", "Proxy mode (no admin)", "Прокси (без прав администратора)"],
+        ["tun", "TUN / VPN mode (all traffic)", "TUN / VPN (весь трафик)"],
+      ]),
+      scopes: makeOpts(lang, [
+        ["local", "Local only", "Только локально"],
+        ["socks", "System SOCKS", "Системный SOCKS"],
+        ["system", "System proxy", "Системный прокси"],
+      ]),
+      bridgeTypes: makeOpts(lang, [
+        ["automatic", "Automatic", "Автоматически"],
+        ["obfs4", "obfs4", "obfs4"],
+        ["snowflake", "Snowflake", "Snowflake"],
+        ["webtunnel", "WebTunnel", "WebTunnel"],
+        ["conjure", "Conjure", "Conjure"],
+        ["meek-azure", "meek-azure", "meek-azure"],
+        ["dnstt", "dnstt (DNS tunnel)", "dnstt (DNS-туннель)"],
+        ["vanilla", "vanilla", "vanilla"],
+        ["custom", "custom", "custom"],
+      ]),
+      bridgeSources: makeOpts(lang, [
+        ["auto", "Auto", "Авто"],
+        ["online", "Online (Tor bridge service)", "Онлайн (служба мостов Tor)"],
+        ["collector", "OnionHop collector", "Коллектор OnionHop"],
+        ["offline", "Offline (bundled)", "Офлайн (встроенные)"],
+        ["vpn-russia", "VPN RUSSIA (igareck TOR-BRIDGES)", "VPN RUSSIA (igareck TOR-BRIDGES)"],
+        ["custom", "CUSTOM LIST (my bridges)", "CUSTOM LIST (мои мосты)"],
+      ]),
+      dns: makeOpts(lang, [
+        ["auto", "Auto", "Авто"],
+        ["cloudflare", "Cloudflare", "Cloudflare"],
+        ["quad9", "Quad9", "Quad9"],
+        ["adguard", "AdGuard", "AdGuard"],
+        ["mullvad", "Mullvad", "Mullvad"],
+        ["opendns", "OpenDNS", "OpenDNS"],
+        ["google", "Google", "Google"],
+        ["custom", "Custom DoH", "Свой DoH"],
+      ]),
+      tunStacks: makeOpts(lang, [
+        ["gvisor", "gVisor (default)", "gVisor (по умолчанию)"],
+        ["mixed", "Mixed", "Mixed"],
+        ["system", "System", "System"],
+      ]),
+      tunCores: makeOpts(lang, [["sing-box", "sing-box", "sing-box"], ["xray", "Xray", "Xray"]]),
+    }),
+    [lang],
+  );
 
   // ---- data loading ----
   const refresh = useCallback(async () => {
     try {
-      const s = await getStatus();
-      setStatus({ ...EMPTY_STATUS, ...(s as AnyObj) });
+      setStatus({ ...EMPTY_STATUS, ...(await getStatus()) });
+    } catch {
+      /* noop */
+    }
+  }, []);
+
+  const loadBridgesInfo = useCallback(async () => {
+    try {
+      setBridgeInfo(await getBridgesInfo());
     } catch {
       /* noop */
     }
@@ -211,11 +424,13 @@ function Content() {
     try {
       const s = await getSettings();
       setSettings(s);
+      setLang(s.language === "en" ? "en" : "ru");
       setExitDraft(String(s.exit_country ?? "auto"));
       setEntryDraft(String(s.entry_country ?? "auto"));
       setSniDraft(String(s.sni ?? ""));
       setLanIfaceDraft(String(s.lan_interface ?? ""));
       setExitFpDraft(String(s.exit_fingerprint ?? ""));
+      setCustomDraft(String(s.custom_bridges ?? ""));
       setCliPathDraft(String(s.cli_path ?? ""));
     } catch {
       /* noop */
@@ -228,13 +443,21 @@ function Content() {
     } catch {
       /* noop */
     }
+    try {
+      const s = await getSudoStatus();
+      setIsRoot(!!s.is_root);
+      setSudoReady(!!s.ready);
+    } catch {
+      /* noop */
+    }
   }, []);
 
   useEffect(() => {
     refresh();
     loadSettings();
     loadInfo();
-  }, [refresh, loadSettings, loadInfo]);
+    loadBridgesInfo();
+  }, [refresh, loadSettings, loadInfo, loadBridgesInfo]);
 
   useEffect(() => {
     const listener = (s: AnyObj) => setStatus({ ...EMPTY_STATUS, ...s });
@@ -243,41 +466,55 @@ function Content() {
   }, []);
 
   // ---- settings ----
-  const patch = useCallback(
-    async (key: string, value: any) => {
-      try {
-        const s = await updateSettings({ [key]: value });
-        setSettings(s);
-      } catch {
-        /* noop */
-      }
-    },
-    [],
-  );
+  const patch = useCallback(async (key: string, value: any) => {
+    try {
+      setSettings(await updateSettings({ [key]: value }));
+    } catch {
+      /* noop */
+    }
+  }, []);
 
   const setBool = (key: string, v: boolean) => patch(key, v);
   const setStr = (key: string, v: string) => patch(key, v);
 
-  // ---- actions ----
-  const run = useCallback(async (label: string, fn: () => Promise<any>, okMsg?: string) => {
-    setBusy(label);
-    try {
-      const res = await fn();
-      if (okMsg) toast("OnionDeck", okMsg);
-      return res;
-    } catch (e: any) {
-      toast("OnionDeck error", e?.message ? String(e.message) : String(e));
-      return null;
-    } finally {
-      setBusy(null);
-      refresh();
-    }
-  }, [refresh]);
+  const changeLang = async (next: Lang) => {
+    setLang(next);
+    await patch("language", next);
+  };
 
-  const doConnect = () =>
-    run("connect", () => connect(), "Connecting…").then((r) => {
-      if (r && r.ok === false) toast("OnionHop", "Connection did not complete; see logs");
-    });
+  // ---- actions ----
+  const run = useCallback(
+    async (label: string, fn: () => Promise<any>, okMsg?: string) => {
+      setBusy(label);
+      try {
+        const res = await fn();
+        if (okMsg) toast("OnionDeck", okMsg);
+        return res;
+      } catch (e: any) {
+        toast(t("errorTitle"), e?.message ? String(e.message) : String(e));
+        return null;
+      } finally {
+        setBusy(null);
+        refresh();
+      }
+    },
+    [refresh, t],
+  );
+
+  const doConnect = async () => {
+    if (mode === "tun" && !sudoReady && !isRoot) {
+      const pw = await showPasswordModal(t);
+      if (pw === null) return;
+      const res = await run("sudo", () => setSudoPassword(pw));
+      if (!res || !res.ok) {
+        toast(t("errorTitle"), String(res?.note ?? "sudo"));
+        return;
+      }
+      setSudoReady(true);
+    }
+    const res = await run("connect", () => connect(), t("connectingToast"));
+    if (res && res.ok === false) toast("OnionHop", t("connectFail"));
+  };
 
   const loadLogs = async () => {
     try {
@@ -287,29 +524,43 @@ function Content() {
     }
   };
 
+  const changeBridgeSource = async (src: string) => {
+    await setStr("bridge_source", src);
+    const res = await run("bridgeSource", () => setBridgeSource(src));
+    if (src === "vpn-russia" && res && !res.vpn_russia_count) {
+      const upd = await run("vpn", () => updateVpnRussiaBridges(), t("vpnUpdated"));
+      if (!upd || !upd.ok) toast("OnionDeck", t("vpnFailed"));
+    }
+    loadBridgesInfo();
+  };
+
   const connected = status.connected;
   const engine = settings.engine ?? "auto";
   const mode = settings.mode ?? "proxy";
   const proxyScope = settings.proxy_scope ?? "local";
-  const newnymSupported = engine !== "arti"; // Arti has no classic NEWNYM
+  const bridgeSource = String(settings.bridge_source ?? "auto");
+  const customBridgeSource = bridgeSource === "custom" || bridgeSource === "vpn-russia";
+  const newnymSupported = engine !== "arti";
+  const vpnCount = Number(bridgeInfo.vpn_russia_count ?? 0);
+  const customCount = Number(bridgeInfo.custom_count ?? 0);
 
   return (
     <>
+      {/* ===================== Language ===================== */}
+      <PanelSection title={t("appName")}>
+        <PanelSectionRow>
+          <DropdownItem label={t("language")} rgOptions={opts.languages} selectedOption={lang} onChange={(o) => changeLang(String(o.data) as Lang)} />
+        </PanelSectionRow>
+      </PanelSection>
+
       {/* ===================== Status ===================== */}
-      <PanelSection title="OnionHop">
+      <PanelSection title={t("statusTitle")}>
         <PanelSectionRow>
           <div style={{ display: "flex", alignItems: "center", gap: 8, width: "100%" }}>
-            <div
-              style={{
-                width: 12,
-                height: 12,
-                borderRadius: 6,
-                background: connected ? "#5fbf5f" : status.connecting ? "#e0b030" : "#888",
-              }}
-            />
+            <div style={{ width: 12, height: 12, borderRadius: 6, background: connected ? "#5fbf5f" : status.connecting ? "#e0b030" : "#888" }} />
             <div style={{ flex: 1 }}>
               <div style={{ fontWeight: 600 }}>
-                {connected ? "Connected" : status.connecting ? "Connecting…" : "Disconnected"}
+                {connected ? t("connected") : status.connecting ? t("connecting") : t("disconnected")}
               </div>
               <div style={{ fontSize: 12, opacity: 0.7 }}>
                 {status.connection_status}
@@ -322,276 +573,229 @@ function Content() {
 
         <PanelSectionRow>
           <div style={{ fontSize: 12, opacity: 0.8, lineHeight: 1.5 }}>
-            <div>
-              Tor SOCKS: <code>{status.socks}</code> {status.socks_open ? "✓" : "✗"}
-            </div>
-            <div>
-              Tor HTTP: <code>{status.http ?? "off"}</code> {status.http ? (status.http_open ? "✓" : "✗") : ""}
-            </div>
+            <div><code>{t("torSocks")}</code>: <code>{status.socks}</code> {status.socks_open ? "✓" : "✗"}</div>
+            <div><code>{t("torHttp")}</code>: <code>{status.http ?? "off"}</code> {status.http ? (status.http_open ? "✓" : "✗") : ""}</div>
             {status.tor_control_available ? (
-              <div>
-                Tor control: ✓ {status.tor_version ?? ""}{" "}
-                {status.tor_bootstrap != null ? `· bootstrap ${status.tor_bootstrap}%` : ""}
-              </div>
+              <div>{t("torControl")}: ✓ {status.tor_version ?? ""} {status.tor_bootstrap != null ? `· ${t("bootstrap")} ${status.tor_bootstrap}%` : ""}</div>
             ) : (
-              <div>Tor control: {status.tor_control_error ? "n/a" : "…"}</div>
+              <div>{t("torControl")}: {status.tor_control_error ? t("unavailable") : "…"}</div>
             )}
-            {status.tor_control_available ? (
-              <div>
-                ↓ {fmtBytes(status.bytes_read)} · ↑ {fmtBytes(status.bytes_written)}
-              </div>
-            ) : null}
-            <div>
-              OnionHop CLI: {status.cli_running ? "running" : status.cli_found ? "found" : "not found"}
-              {status.cli_version ? ` · ${status.cli_version}` : ""}
-            </div>
+            {status.tor_control_available ? <div>↓ {fmtBytes(status.bytes_read)} · ↑ {fmtBytes(status.bytes_written)}</div> : null}
+            <div>{t("cli")}: {status.cli_running ? t("running") : status.cli_found ? t("found") : t("notFound")}{status.cli_version ? ` · ${status.cli_version}` : ""}</div>
           </div>
         </PanelSectionRow>
 
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={connected ? () => run("disconnect", disconnect, "Disconnected") : doConnect}>
+          <ButtonItem layout="below" disabled={!!busy} onClick={connected ? () => run("disconnect", disconnect, t("disconnectedToast")) : doConnect}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }}>
               {connected ? <FaPowerOff /> : <FaShip />}
-              {connected ? "Disconnect" : "Connect to Tor"}
+              {connected ? t("disconnect") : t("connect")}
             </div>
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={!!busy || !connected || !newnymSupported}
-            onClick={() => run("newnym", newIdentity, "Requested a new Tor identity")}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }}>
-              <FaRandom /> New Identity (new circuit)
-            </div>
+          <ButtonItem layout="below" disabled={!!busy || !connected || !newnymSupported} onClick={() => run("newnym", newIdentity, t("identityToast"))}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }}><FaRandom /> {t("newIdentity")}</div>
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("restart", restart, "Reconnecting…")}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }}>
-              <FaSyncAlt /> Reconnect
-            </div>
+          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("restart", restart, t("reconnectingToast"))}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }}><FaSyncAlt /> {t("reconnect")}</div>
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={!!busy}
-            onClick={() => run("test", async () => { const r = await testTorConnection(); toast("Tor test", r.ok ? "SOCKS5 CONNECT + control OK" : `check failed: socks=${r.socks_open} connect=${r.socks_connect}`); return r; })}
-          >
-            Test Tor connection
-          </ButtonItem>
+          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("test", async () => {
+            const r = await testTorConnection();
+            toast("Tor", r.ok ? t("torTestOk") : `${t("torTestFail")}: socks=${r.socks_open} connect=${r.socks_connect}`);
+            return r;
+          })}>{t("testTor")}</ButtonItem>
         </PanelSectionRow>
       </PanelSection>
 
       {/* ===================== Connection ===================== */}
-      <PanelSection title="Connection">
+      <PanelSection title={t("connectionTitle")}>
         <PanelSectionRow>
-          <ToggleField
-            label="Smart Connect"
-            description="Auto-pick the best route & bridges for your network"
-            checked={!!settings.smart_connect}
-            onChange={(v) => setBool("smart_connect", v)}
-          />
+          <ToggleField label={t("smartConnect")} description={t("smartConnectDesc")} checked={!!settings.smart_connect} onChange={(v) => setBool("smart_connect", v)} />
         </PanelSectionRow>
         <PanelSectionRow>
-          <DropdownItem
-            label="Mode"
-            rgOptions={MODES}
-            selectedOption={mode}
-            onChange={(o) => setStr("mode", String(o.data))}
-          />
+          <DropdownItem label={t("mode")} rgOptions={opts.modes} selectedOption={mode} onChange={(o) => setStr("mode", String(o.data))} />
         </PanelSectionRow>
+        {mode === "tun" ? (
+          <PanelSectionRow>
+            <div style={{ fontSize: 12, opacity: 0.75, display: "flex", alignItems: "center", gap: 8 }}>
+              <FaKey /> {t("sudoNote")} {sudoReady || isRoot ? `✓ ${t("sudoReady")}` : ""}
+            </div>
+          </PanelSectionRow>
+        ) : null}
+        {mode === "tun" && sudoReady && !isRoot ? (
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={!!busy} onClick={async () => {
+              const pw = await showPasswordModal(t);
+              if (pw !== null) {
+                const r = await run("sudo", () => setSudoPassword(pw));
+                if (r?.ok) setSudoReady(true);
+              }
+            }}>{t("sudoChange")}</ButtonItem>
+          </PanelSectionRow>
+        ) : null}
         <PanelSectionRow>
-          <DropdownItem
-            label="Tor engine"
-            description="Arti has no NEWNYM; reconnect to rotate. ArtiHop = faster 2-hop."
-            rgOptions={ENGINES}
-            selectedOption={engine}
-            onChange={(o) => setStr("engine", String(o.data))}
-          />
+          <DropdownItem label={t("engine")} description={t("engineDesc")} rgOptions={opts.engines} selectedOption={engine} onChange={(o) => setStr("engine", String(o.data))} />
         </PanelSectionRow>
         {mode === "proxy" ? (
           <PanelSectionRow>
-            <DropdownItem
-              label="Proxy scope"
-              description="On Steam Deck 'local only' + Steam proxy settings is safest; TUN routes everything."
-              rgOptions={PROXY_SCOPES}
-              selectedOption={proxyScope}
-              onChange={(o) => setStr("proxy_scope", String(o.data))}
-            />
+            <DropdownItem label={t("proxyScope")} description={t("proxyScopeDesc")} rgOptions={opts.scopes} selectedOption={proxyScope} onChange={(o) => setStr("proxy_scope", String(o.data))} />
           </PanelSectionRow>
         ) : (
           <>
-            <PanelSectionRow>
-              <DropdownItem label="TUN stack" rgOptions={TUN_STACKS} selectedOption={settings.tun_stack ?? "gvisor"} onChange={(o) => setStr("tun_stack", String(o.data))} />
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <DropdownItem label="TUN core" rgOptions={TUN_CORES} selectedOption={settings.tun_core ?? "sing-box"} onChange={(o) => setStr("tun_core", String(o.data))} />
-            </PanelSectionRow>
+            <PanelSectionRow><DropdownItem label={t("tunStack")} rgOptions={opts.tunStacks} selectedOption={settings.tun_stack ?? "gvisor"} onChange={(o) => setStr("tun_stack", String(o.data))} /></PanelSectionRow>
+            <PanelSectionRow><DropdownItem label={t("tunCore")} rgOptions={opts.tunCores} selectedOption={settings.tun_core ?? "sing-box"} onChange={(o) => setStr("tun_core", String(o.data))} /></PanelSectionRow>
           </>
         )}
         <PanelSectionRow>
-          <ToggleField label="Use bridges" description="For censored networks" checked={!!settings.bridges} onChange={(v) => setBool("bridges", v)} />
+          <ToggleField label={t("bridges")} description={t("bridgesDesc")} checked={!!settings.bridges || customBridgeSource} disabled={customBridgeSource} onChange={(v) => setBool("bridges", v)} />
         </PanelSectionRow>
-        {settings.bridges ? (
+
+        {/* bridge list selection */}
+        <PanelSectionRow>
+          <DropdownItem label={t("bridgeSource")} rgOptions={opts.bridgeSources} selectedOption={bridgeSource} onChange={(o) => changeBridgeSource(String(o.data))} />
+        </PanelSectionRow>
+        {bridgeSource === "vpn-russia" ? (
           <>
+            <PanelSectionRow><div style={{ fontSize: 12, opacity: 0.75 }}>{t("vpnInfo")}<div>{t("bridgesLoaded")}: {vpnCount || t("bridgesNone")}</div></div></PanelSectionRow>
             <PanelSectionRow>
-              <DropdownItem label="Bridge type" rgOptions={BRIDGE_TYPES} selectedOption={settings.bridge_type ?? "automatic"} onChange={(o) => setStr("bridge_type", String(o.data))} />
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <DropdownItem label="Bridge source" rgOptions={BRIDGE_SOURCES} selectedOption={settings.bridge_source ?? "auto"} onChange={(o) => setStr("bridge_source", String(o.data))} />
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <Field label="SNI / fronts" description="comma-separated hosts for snowflake/meek/webtunnel">
-                <TextField value={sniDraft} onChange={(e) => { setSniDraft(e.target.value); }} onBlur={() => setStr("sni", sniDraft)} />
-              </Field>
+              <ButtonItem layout="below" disabled={!!busy} onClick={() => run("vpn", () => updateVpnRussiaBridges(), t("vpnUpdated")).then(loadBridgesInfo)}>{t("updateVpn")}</ButtonItem>
             </PanelSectionRow>
           </>
         ) : null}
-        <PanelSectionRow>
-          <DropdownItem label="DNS-over-Tor provider" rgOptions={DNS_PROVIDERS} selectedOption={settings.dns ?? "auto"} onChange={(o) => setStr("dns", String(o.data))} />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ToggleField label="Full DNS-over-Tor (.onion DNS proxy)" description="needs admin" checked={!!settings.onion_dns_proxy} onChange={(v) => setBool("onion_dns_proxy", v)} />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ToggleField label="Snowflake AMP fronting" checked={!!settings.snowflake_amp} onChange={(v) => setBool("snowflake_amp", v)} />
-        </PanelSectionRow>
+        {bridgeSource === "custom" ? (
+          <>
+            <PanelSectionRow><div style={{ fontSize: 12, opacity: 0.75 }}>{t("customInfo")}<div>{t("bridgesLoaded")}: {customCount}</div></div></PanelSectionRow>
+            <PanelSectionRow>
+              <Field label={t("customLabel")} description={t("customInfo")}>
+                <textarea value={customDraft} rows={8} spellCheck={false}
+                  onChange={(e) => setCustomDraft(e.target.value)}
+                  style={{ width: "100%", boxSizing: "border-box", background: "#111", color: "#ddd", border: "1px solid #444", borderRadius: 4, fontFamily: "monospace", fontSize: 11 }} />
+              </Field>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem layout="below" disabled={!!busy} onClick={() => run("custom", () => setCustomBridges(customDraft), `${t("savedBridges")}: ${customCount}`).then(loadBridgesInfo)}>{t("saveCustom")}</ButtonItem>
+            </PanelSectionRow>
+          </>
+        ) : null}
 
-        {/* exit / entry */}
         <PanelSectionRow>
-          <Field label="Exit country" description="'auto' or ISO code, e.g. de, us, nl. Applied live while connected.">
-            <TextField
-              value={exitDraft}
-              onChange={(e) => setExitDraft(e.target.value)}
-              onBlur={() => { const v = exitDraft.trim() || "auto"; setStr("exit_country", v); }}
-            />
+          <DropdownItem label={t("bridgeType")} rgOptions={opts.bridgeTypes} selectedOption={settings.bridge_type ?? "automatic"} onChange={(o) => setStr("bridge_type", String(o.data))} />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <Field label={t("sniFronts")} description={t("sniDesc")}>
+            <TextField value={sniDraft} onChange={(e) => setSniDraft(e.target.value)} onBlur={() => setStr("sni", sniDraft)} />
+          </Field>
+        </PanelSectionRow>
+        <PanelSectionRow><DropdownItem label={t("dnsProvider")} rgOptions={opts.dns} selectedOption={settings.dns ?? "auto"} onChange={(o) => setStr("dns", String(o.data))} /></PanelSectionRow>
+        <PanelSectionRow><ToggleField label={t("onionDns")} description={t("onionDnsDesc")} checked={!!settings.onion_dns_proxy} onChange={(v) => setBool("onion_dns_proxy", v)} /></PanelSectionRow>
+        <PanelSectionRow><ToggleField label={t("snowflakeAmp")} checked={!!settings.snowflake_amp} onChange={(v) => setBool("snowflake_amp", v)} /></PanelSectionRow>
+
+        <PanelSectionRow>
+          <Field label={t("exitCountry")} description={t("exitCountryDesc")}>
+            <TextField value={exitDraft} onChange={(e) => setExitDraft(e.target.value)} onBlur={() => { const v = exitDraft.trim() || "auto"; setStr("exit_country", v); }} />
           </Field>
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy || !connected} onClick={() => run("exit", () => setExitCountry(exitDraft.trim() || "auto"))}>
-            Apply exit country now
-          </ButtonItem>
+          <ButtonItem layout="below" disabled={!!busy || !connected} onClick={() => run("exit", () => setExitCountry(exitDraft.trim() || "auto"))}>{t("applyExit")}</ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
-          <Field label="Entry country" description="'auto' or ISO code. Classic engine; ignored with bridges.">
+          <Field label={t("entryCountry")} description={t("entryCountryDesc")}>
             <TextField value={entryDraft} onChange={(e) => setEntryDraft(e.target.value)} onBlur={() => setStr("entry_country", entryDraft.trim() || "auto")} />
           </Field>
         </PanelSectionRow>
         <PanelSectionRow>
-          <Field label="Pinned exit relay (40-hex fingerprint)" description="optional, Classic engine">
+          <Field label={t("exitFingerprint")} description={t("exitFingerprintDesc")}>
             <TextField value={exitFpDraft} onChange={(e) => setExitFpDraft(e.target.value)} onBlur={() => setStr("exit_fingerprint", exitFpDraft.trim())} />
           </Field>
         </PanelSectionRow>
-
         {mode === "proxy" ? (
           <PanelSectionRow>
-            <ToggleField
-              label="System proxy" description="OnionHop sets the OS proxy while connected (Proxy mode, 'system' scope)."
-              checked={!!status.system_proxy}
-              disabled={!connected || proxyScope === "local"}
-              onChange={(v) => run("proxy", () => setSystemProxy(v))}
-            />
+            <ToggleField label={t("systemProxy")} description={t("systemProxyDesc")} checked={!!status.system_proxy} disabled={!connected || proxyScope === "local"} onChange={(v) => run("proxy", () => setSystemProxy(v))} />
           </PanelSectionRow>
         ) : null}
-
-        {/* LAN sharing */}
-        <PanelSectionRow>
-          <ToggleField label="Share proxy on LAN" description="listen on all interfaces" checked={!!settings.lan} onChange={(v) => setBool("lan", v)} />
-        </PanelSectionRow>
+        <PanelSectionRow><ToggleField label={t("lanShare")} description={t("lanShareDesc")} checked={!!settings.lan} onChange={(v) => setBool("lan", v)} /></PanelSectionRow>
         {settings.lan ? (
           <PanelSectionRow>
-            <Field label="LAN interface" description="e.g. wlan0; empty = all">
+            <Field label={t("lanInterface")} description={t("lanInterfaceDesc")}>
               <TextField value={lanIfaceDraft} onChange={(e) => setLanIfaceDraft(e.target.value)} onBlur={() => setStr("lan_interface", lanIfaceDraft.trim())} />
             </Field>
           </PanelSectionRow>
         ) : null}
       </PanelSection>
 
-      {/* ===================== Snowflake volunteer ===================== */}
-      <PanelSection title="Volunteer as Snowflake proxy">
+      {/* ===================== Snowflake ===================== */}
+      <PanelSection title={t("snowflakeTitle")}>
+        <PanelSectionRow><div style={{ fontSize: 12, opacity: 0.75 }}>{t("snowflakeInfo")}</div></PanelSectionRow>
         <PanelSectionRow>
-          <div style={{ fontSize: 12, opacity: 0.75 }}>
-            Help censored users reach Tor. Independent of your own connection.
-          </div>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <Field label="Capacity" description="max concurrent clients; 0 = unlimited">
+          <Field label={t("capacity")} description={t("capacityDesc")}>
             <TextField value={sfCapacity} mustBeNumeric onChange={(e) => setSfCapacity(e.target.value)} />
           </Field>
         </PanelSectionRow>
+        <PanelSectionRow><ButtonItem layout="below" disabled={!!busy} onClick={() => run("sf-start", () => snowflakeStart(parseInt(sfCapacity || "0", 10) || 0), t("sfStarted"))}>{t("start")}</ButtonItem></PanelSectionRow>
+        <PanelSectionRow><ButtonItem layout="below" disabled={!!busy} onClick={() => run("sf-stop", snowflakeStop, t("sfStopped"))}>{t("stop")}</ButtonItem></PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("sf-start", () => snowflakeStart(parseInt(sfCapacity || "0", 10) || 0), "Snowflake proxy started")}>Start</ButtonItem>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("sf-stop", snowflakeStop, "Snowflake proxy stopped")}>Stop</ButtonItem>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("sf-status", async () => { const r = await snowflakeStatus(); toast("Snowflake", r.running ? "serving" : "not running"); return r; })}>Status</ButtonItem>
+          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("sf-status", async () => {
+            const r = await snowflakeStatus();
+            toast("Snowflake", r.running ? t("serving") : t("notRunning"));
+            return r;
+          })}>{t("status")}</ButtonItem>
         </PanelSectionRow>
       </PanelSection>
 
       {/* ===================== Bridges & deps ===================== */}
-      <PanelSection title="Bridges & setup">
+      <PanelSection title={t("bridgesSetup")}>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("scan", () => scanBridges(String(settings.bridge_type && settings.bridge_type !== "automatic" ? settings.bridge_type : "obfs4"), 200), "Bridge scan started")}>
-            Scan bridges
-          </ButtonItem>
+          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("scan", () => scanBridges(String(settings.bridge_type && settings.bridge_type !== "automatic" ? settings.bridge_type : "obfs4"), 200), t("scanStarted"))}>{t("scanBridges")}</ButtonItem>
         </PanelSectionRow>
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("upd-bridges", updateBridges, "Bridges updated")}>Update bridges</ButtonItem>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("deps", ensureDeps, "Dependencies checked")}>Ensure Tor dependencies</ButtonItem>
-        </PanelSectionRow>
+        <PanelSectionRow><ButtonItem layout="below" disabled={!!busy} onClick={() => run("upd-bridges", updateBridges, t("bridgesUpdated"))}>{t("updateBridges")}</ButtonItem></PanelSectionRow>
+        <PanelSectionRow><ButtonItem layout="below" disabled={!!busy} onClick={() => run("deps", ensureDeps, t("depsChecked"))}>{t("ensureDeps")}</ButtonItem></PanelSectionRow>
       </PanelSection>
 
       {/* ===================== OnionHop program ===================== */}
-      <PanelSection title="OnionHop program">
+      <PanelSection title={t("programTitle")}>
         <PanelSectionRow>
           <div style={{ fontSize: 12, opacity: 0.75, lineHeight: 1.5 }}>
-            {info.cli_found ? `CLI: ${info.cli_path}` : "OnionHopV3.Cli not found"}
+            {info.cli_found ? `CLI: ${info.cli_path}` : t("notFound")}
             {info.arch ? ` · ${info.arch}` : ""}
-            {info.onionhop_data_dir ? <div>data: {info.onionhop_data_dir}</div> : null}
+            {info.onionhop_data_dir ? <div>{t("dataDir")}: {info.onionhop_data_dir}</div> : null}
           </div>
         </PanelSectionRow>
         <PanelSectionRow>
-          <Field label="OnionHopV3.Cli path" description="leave empty to autodetect">
+          <Field label={t("cliPath")} description={t("cliPathDesc")}>
             <TextField value={cliPathDraft} onChange={(e) => setCliPathDraft(e.target.value)} />
           </Field>
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={async () => { await setCliPath(cliPathDraft.trim()); await loadInfo(); toast("OnionDeck", "CLI path set"); }}>
-            Save path & re-detect
-          </ButtonItem>
+          <ButtonItem layout="below" disabled={!!busy} onClick={async () => {
+            await setCliPath(cliPathDraft.trim());
+            await loadInfo();
+            toast("OnionDeck", t("pathSet"));
+          }}>{t("saveDetect")}</ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("detect", async () => { const r = await detectCli(); await loadInfo(); return r; })}>
-            Re-detect OnionHop
-          </ButtonItem>
+          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("detect", async () => { const r = await detectCli(); await loadInfo(); return r; })}>{t("redetect")}</ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("install", installOnionhop, "OnionHop CLI install attempted").then(loadInfo)}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }}><FaDownload /> Install / update OnionHop CLI</div>
+          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("install", installOnionhop, t("installAttempt")).then(loadInfo)}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }}><FaDownload /> {t("installCli")}</div>
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
 
       {/* ===================== Logs ===================== */}
-      <PanelSection title="Logs">
-        <PanelSectionRow>
-          <ToggleField label="Show log" checked={showLogs} onChange={(v) => { setShowLogs(v); if (v) loadLogs(); }} />
-        </PanelSectionRow>
+      <PanelSection title={t("logsTitle")}>
+        <PanelSectionRow><ToggleField label={t("showLog")} checked={showLogs} onChange={(v) => { setShowLogs(v); if (v) loadLogs(); }} /></PanelSectionRow>
         {showLogs ? (
           <>
-            <PanelSectionRow>
-              <ButtonItem layout="below" onClick={loadLogs}>Refresh log</ButtonItem>
-            </PanelSectionRow>
+            <PanelSectionRow><ButtonItem layout="below" onClick={loadLogs}>{t("refreshLog")}</ButtonItem></PanelSectionRow>
             <PanelSectionRow>
               <pre style={{ fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }}>
-                {logs.join("\n") || "(no output)"}
+                {logs.join("\n") || t("noOutput")}
               </pre>
             </PanelSectionRow>
           </>
@@ -601,18 +805,12 @@ function Content() {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Plugin
-// ---------------------------------------------------------------------------
-
-export default definePlugin(() => {
-  return {
-    name: "OnionDeck",
-    titleView: <div className={staticClasses.Title}>OnionDeck</div>,
-    content: <Content />,
-    icon: <FaShip />,
-    onDismount() {
-      /* listeners removed in Content cleanup */
-    },
-  };
-});
+export default definePlugin(() => ({
+  name: "OnionDeck",
+  titleView: <div className={staticClasses.Title}>OnionDeck</div>,
+  content: <Content />,
+  icon: <FaShip />,
+  onDismount() {
+    /* listeners removed in Content cleanup */
+  },
+}));

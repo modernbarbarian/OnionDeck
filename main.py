@@ -21,7 +21,9 @@ launches and talks to it.  See README.
 from __future__ import annotations
 
 import asyncio
+import base64
 import collections
+import hashlib
 import json
 import os
 import platform
@@ -66,6 +68,26 @@ CLI_SEARCH_DIRS = (
 )
 
 ONIONHOP_GITHUB_LATEST = "https://api.github.com/repos/center2055/OnionHop/releases/latest"
+ONIONHOP_RELEASES_LATEST = "https://github.com/center2055/OnionHop/releases/latest"
+
+# Public mirrors. Each prefix is prepended to the original https:// URL.
+# Direct GitHub is tried first; if it stalls or fails we walk down the list.
+DOWNLOAD_MIRRORS = (
+    "",                                   # direct
+    "https://ghproxy.net/",
+    "https://gh-proxy.com/",
+    "https://ghfast.top/",
+    "https://hub.gitmirror.com/",
+    "https://github.moeyy.xyz/",
+)
+
+# "VPN RUSSIA" bridge list (igareck/vpn-configs-for-russia, TOR-BRIDGES).
+VPN_RUSSIA_API = "https://api.github.com/repos/igareck/vpn-configs-for-russia/contents/TOR-BRIDGES/TOR_BRIDGES_TOP100.txt"
+VPN_RUSSIA_RAW = "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/TOR-BRIDGES/TOR_BRIDGES_TOP100.txt"
+VPN_RUSSIA_SOURCE = "vpn-russia"
+
+CUSTOM_SOURCE = "custom"
+CUSTOM_SOURCES = (CUSTOM_SOURCE, "custom list", VPN_RUSSIA_SOURCE, "vpn_russia", "vpnrussia")
 
 DEFAULT_SOCKS_PORT = 9050
 DEFAULT_HTTP_PORT = 9080
@@ -104,7 +126,7 @@ BRIDGE_TYPES = (
     "vanilla",
     "custom",
 )
-BRIDGE_SOURCES = ("auto", "online", "collector", "offline", "custom")
+BRIDGE_SOURCES = ("auto", "online", "collector", "offline", "custom", "vpn-russia")
 PROXY_SCOPES = ("local", "socks", "system")
 MODES = ("proxy", "tun")
 DNS_PROVIDERS = (
@@ -141,6 +163,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "lan": False,
     "lan_interface": "",
     "verify_tor": True,             # probe SOCKS + Tor control port independently
+    "language": "ru",               # UI language: ru | en
+    "custom_bridges": "",           # user-pasted bridge lines ("CUSTOM LIST")
+    "vpn_russia_updated_at": 0,     # timestamp of the last fetched VPN RUSSIA list
 }
 
 # ---------------------------------------------------------------------------
@@ -194,6 +219,80 @@ def _norm_newlines(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Downloads (with mirrors) and bridge lists
+# ---------------------------------------------------------------------------
+
+_HTTP_HEADERS = {
+    "User-Agent": PLUGIN_NAME,
+    "Accept": "*/*",
+}
+
+_BRIDGE_PREFIXES = (
+    "obfs4 ", "snowflake ", "webtunnel ", "conjure ", "meek-azure ",
+    "meek ", "dnstt ", "vanilla ", "bridge ",
+)
+_VANILLA_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|(?:\d{1,3}\.){3}\d{1,3}):\d+\s+[0-9A-Fa-f]{40}\b")
+
+
+def parse_bridge_lines(text: str) -> List[str]:
+    """Keep only plausible Tor bridge lines, drop comments + duplicates."""
+    out: List[str] = []
+    seen = set()
+    for raw in _norm_newlines(text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("//") or line.startswith(";"):
+            continue
+        low = line.lower()
+        valid = low.startswith(_BRIDGE_PREFIXES) or bool(_VANILLA_RE.match(line))
+        if valid and line not in seen:
+            seen.add(line)
+            out.append(line)
+    return out
+
+
+def mirror_urls(url: str) -> List[str]:
+    """Direct URL first, then public proxy mirrors."""
+    return [prefix + url if prefix else url for prefix in DOWNLOAD_MIRRORS]
+
+
+def fetch_bytes(urls: List[str], timeout: float = 30.0, label: str = "download") -> Tuple[bytes, str]:
+    """Try every URL/mirror in order; first successful response wins."""
+    errors: List[str] = []
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers=_HTTP_HEADERS)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = resp.read()
+            if not data:
+                raise RuntimeError("empty response")
+            _log(f"{label}: ok via {url} ({len(data)} bytes)")
+            return data, url
+        except Exception as e:
+            errors.append(f"{url.split('/')[2] if '://' in url else url}: {type(e).__name__}")
+            _log(f"{label}: failed via {url}: {e}")
+    raise RuntimeError(f"{label}: all sources failed ({', '.join(errors)})")
+
+
+def update_json_file(path: str, patch: Dict[str, Any]) -> Dict[str, Any]:
+    """Atomically merge `patch` into a JSON file (preserving other keys)."""
+    data: Dict[str, Any] = {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        data = {}
+    data.update(patch)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+    os.replace(tmp, path)
+    return data
+
+
+# ---------------------------------------------------------------------------
 # Connect-command construction (pure, unit-testable)
 # ---------------------------------------------------------------------------
 
@@ -214,7 +313,10 @@ def build_connect_args(settings: Dict[str, Any], overrides: Optional[Dict[str, A
     bridge_type = str(_safe(s, "bridge_type", "automatic")).lower()
     if bridge_type not in BRIDGE_TYPES:
         bridge_type = "automatic"
-    bridge_source = str(_safe(s, "bridge_source", "auto")).lower()
+    raw_bridge_source = str(_safe(s, "bridge_source", "auto")).strip().lower()
+    # plugin-level lists are written into OnionHop's own "Custom list" source
+    custom_source = raw_bridge_source in CUSTOM_SOURCES
+    bridge_source = "custom" if custom_source else raw_bridge_source
     if bridge_source not in BRIDGE_SOURCES:
         bridge_source = "auto"
     dns = str(_safe(s, "dns", "auto")).lower()
@@ -236,7 +338,8 @@ def build_connect_args(settings: Dict[str, Any], overrides: Optional[Dict[str, A
     else:
         args += ["--proxy-scope", proxy_scope]
     args += ["--engine", engine]
-    args += ["--bridges", _onoff(_as_bool(_safe(s, "bridges", False)))]
+    use_bridges = _as_bool(_safe(s, "bridges", False)) or custom_source
+    args += ["--bridges", _onoff(use_bridges)]
     args += ["--bridge-type", bridge_type]
     args += ["--bridge-source", bridge_source]
     sni = str(_safe(s, "sni", "")).strip()
@@ -447,13 +550,19 @@ class OnionHopManager:
     def is_running(self) -> bool:
         return self.proc is not None and self.proc.returncode is None
 
-    async def start_cli(self, cli_path: str) -> None:
+    async def start_cli(
+        self, cli_path: str, sudo_password: Optional[str] = None, run_as_user: Optional[str] = None
+    ) -> None:
         if self.is_running():
             return
         env = self.onionhop_env()
-        _log(f"starting {cli_path}")
+        # Decky's backend normally already is root; only if it isn't do we
+        # re-exec through sudo -S with the password supplied in the modal.
+        need_sudo = bool(sudo_password and run_as_user and hasattr(os, "geteuid") and os.geteuid() != 0)
+        argv = ["sudo", "-S", "-u", run_as_user, cli_path] if need_sudo else [cli_path]
+        _log(f"starting {cli_path}" + (" via sudo" if need_sudo else ""))
         self.proc = await asyncio.create_subprocess_exec(
-            cli_path,
+            *argv,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
@@ -461,6 +570,10 @@ class OnionHopManager:
             cwd=self.runtime_dir(),
             start_new_session=True,    # own process group so we can clean up Tor/sing-box children
         )
+        if need_sudo and self.proc.stdin:
+            self.proc.stdin.write((sudo_password + "\n").encode("utf-8"))
+            await self.proc.stdin.drain()
+            await asyncio.sleep(0.2)
         self.cli_path = cli_path
         self._linebuf = ""
         try:
@@ -946,22 +1059,44 @@ def _detect_arch() -> str:
     return m or "x64"
 
 
+def _resolve_latest_release() -> Dict[str, Any]:
+    """Query GitHub API, falling back to mirrors and then to the releases page."""
+    errors: List[str] = []
+    for url in mirror_urls(ONIONHOP_GITHUB_LATEST):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": PLUGIN_NAME, "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, dict) and data.get("tag_name"):
+                _log(f"release metadata via {url}")
+                return data
+        except Exception as e:
+            errors.append(f"{url.split('/')[2]}: {type(e).__name__}")
+    for url in mirror_urls(ONIONHOP_RELEASES_LATEST):
+        try:
+            req = urllib.request.Request(url, headers=_HTTP_HEADERS, method="HEAD")
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                final_url = resp.geturl()
+            m = re.search(r"/releases/tag/([^/?#]+)", final_url)
+            if m:
+                _log(f"release tag via {url}")
+                return {"tag_name": m.group(1), "assets": []}
+        except Exception as e:
+            errors.append(f"{url.split('/')[2]}: {type(e).__name__}")
+    raise RuntimeError("не удалось получить информацию о релизе (" + ", ".join(errors) + ")")
+
+
 def _install_onionhop_blocking(runtime_dir: str) -> Dict[str, Any]:
     target_dir = os.path.join(runtime_dir, "onionhop-cli")
     os.makedirs(target_dir, exist_ok=True)
     arch = _detect_arch()
+    want = f"linux-{arch}.tar.gz"
     try:
-        req = urllib.request.Request(
-            ONIONHOP_GITHUB_LATEST,
-            headers={"User-Agent": PLUGIN_NAME, "Accept": "application/vnd.github+json"},
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            release = json.loads(resp.read().decode("utf-8"))
+        release = _resolve_latest_release()
     except Exception as e:
-        return {"ok": False, "error": f"could not query GitHub releases: {e}"}
+        return {"ok": False, "error": str(e)}
 
     assets = release.get("assets") or []
-    want = f"linux-{arch}.tar.gz"
     asset = None
     for a in assets:
         name = (a.get("name") or "")
@@ -974,24 +1109,62 @@ def _install_onionhop_blocking(runtime_dir: str) -> Dict[str, Any]:
             if "onionhopcli" in name and f"linux-{arch}" in name and name.endswith(".tar.gz"):
                 asset = a
                 break
-    if asset is None:
-        names = [a.get("name") for a in assets]
-        return {"ok": False, "error": f"no OnionHopCLI linux-{arch} asset in latest release", "assets": names}
 
-    url = asset.get("browser_download_url")
-    if not url:
-        return {"ok": False, "error": "asset has no download URL"}
+    tag = str(release.get("tag_name") or "")
+    version = tag.lstrip("vV")
+    if asset:
+        asset_name = asset.get("name") or f"OnionHopCLI-{version}-{want}"
+        url = asset.get("browser_download_url") or f"https://github.com/center2055/OnionHop/releases/download/{tag}/{asset_name}"
+    else:
+        # metadata came from the fallback tag lookup — construct the official URL
+        asset_name = f"OnionHopCLI-{version}-{want}"
+        url = f"https://github.com/center2055/OnionHop/releases/download/{tag}/{asset_name}"
+        if not version:
+            return {"ok": False, "error": f"в релизе {tag or '?'} нет ассета OnionHopCLI для linux-{arch}",
+                    "assets": [a.get("name") for a in assets]}
+
+    # optional SHA-256 from the release (also proxied through mirrors)
+    checksum_url = None
+    for a in assets:
+        if (a.get("name") or "") == asset_name + ".sha256.txt":
+            checksum_url = a.get("browser_download_url")
+            break
+    expected_sha = None
+    if checksum_url or url.endswith(".tar.gz"):
+        try:
+            raw, _ = fetch_bytes(mirror_urls(checksum_url or url + ".sha256.txt"), timeout=15, label="SHA256")
+            expected_sha = re.split(r"\s+", raw.decode("utf-8", errors="replace").strip())[0].lower()
+        except Exception:
+            expected_sha = None   # checksum is optional; don't block the download
+
+    errors: List[str] = []
+    data: Optional[bytes] = None
+    used = None
+    for mirror_url in mirror_urls(url):
+        try:
+            blob, used = fetch_bytes([mirror_url], timeout=180, label="OnionHop CLI")
+            if expected_sha:
+                actual = hashlib.sha256(blob).hexdigest()
+                if actual != expected_sha:
+                    raise RuntimeError(f"SHA-256 не совпал ({actual[:12]}… вместо {expected_sha[:12]}…)")
+            data = blob
+            break
+        except Exception as e:
+            errors.append(f"{mirror_url.split('/')[2]}: {e}")
+            _log(f"CLI download via {mirror_url} failed: {e}")
+    if data is None:
+        return {"ok": False, "error": "не удалось скачать OnionHop CLI ни с одного зеркала: " + "; ".join(errors),
+                "asset": asset_name, "sha256": expected_sha}
 
     try:
         with tempfile.TemporaryDirectory() as td:
             archive = os.path.join(td, "onionhop-cli.tar.gz")
-            req = urllib.request.Request(url, headers={"User-Agent": PLUGIN_NAME})
-            with urllib.request.urlopen(req, timeout=300) as resp, open(archive, "wb") as f:
-                shutil.copyfileobj(resp, f)
+            with open(archive, "wb") as f:
+                f.write(data)
             with tarfile.open(archive, "r:gz") as tf:
                 tf.extractall(target_dir)
     except Exception as e:
-        return {"ok": False, "error": f"download/extract failed: {e}"}
+        return {"ok": False, "error": f"распаковка не удалась: {e}", "asset": asset_name}
 
     cli = None
     for root, _dirs, files in os.walk(target_dir):
@@ -1014,7 +1187,8 @@ def _install_onionhop_blocking(runtime_dir: str) -> Dict[str, Any]:
                         os.chmod(p, 0o755)
         except Exception:
             pass
-    return {"ok": bool(cli), "cli_path": cli, "version": release.get("tag_name"), "asset": asset.get("name")}
+    return {"ok": bool(cli), "cli_path": cli, "version": tag, "asset": asset_name,
+            "via": (used or "").split("/")[2] if used else None, "sha256": expected_sha}
 
 
 # ---------------------------------------------------------------------------
@@ -1029,6 +1203,7 @@ class Plugin:
         self._poll_task: Optional[asyncio.Task] = None
         self._stopping = False
         self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self._sudo_password: Optional[str] = None   # memory only, never persisted or logged
 
     # ---- settings persistence --------------------------------------------
 
@@ -1115,7 +1290,44 @@ class Plugin:
                 "OnionHop CLI (OnionHopV3.Cli) not found. Install OnionHop V3 Linux CLI, set its path, "
                 "or use 'Install OnionHop CLI' in the plugin."
             )
-        await self.manager.start_cli(cli)
+        mode = str(_safe(self._settings, "mode", "proxy")).lower()
+        await self.manager.start_cli(
+            cli,
+            sudo_password=self._sudo_password if mode == "tun" else None,
+            run_as_user=getattr(decky, "DECKY_USER", None),
+        )
+
+    def _onionhop_settings_file(self) -> str:
+        config = os.path.join(self.manager.runtime_dir(), "onionhop", "config", "OnionHop")
+        return os.path.join(config, "settings.json")
+
+    def _vpn_bridges_file(self) -> str:
+        return os.path.join(self.manager.settings_dir(), "vpn_russia_bridges.txt")
+
+    def _apply_bridge_source_to_onionhop(self, source: str) -> Dict[str, Any]:
+        """Write the selected bridge list into OnionHop's own settings.json."""
+        source = str(source or "auto").strip().lower()
+        bridges = ""
+        if source in CUSTOM_SOURCES:
+            if source == VPN_RUSSIA_SOURCE or source == "vpn_russia" or source == "vpnrussia":
+                try:
+                    with open(self._vpn_bridges_file(), "r", encoding="utf-8") as f:
+                        bridges = "\n".join(parse_bridge_lines(f.read()))
+                except Exception:
+                    bridges = ""
+            else:
+                bridges = "\n".join(parse_bridge_lines(str(_safe(self._settings, "custom_bridges", ""))))
+        path = self._onionhop_settings_file()
+        patch: Dict[str, Any] = {
+            "BridgeSourceMode": "Custom list" if source in CUSTOM_SOURCES else ("Auto" if source == "auto" else source.title()),
+            "CustomBridgeSourceMigrated": True,
+            "UseTorBridges": True if source in CUSTOM_SOURCES else bool(_safe(self._settings, "bridges", False)),
+            "UseCensoredMode": True if source in CUSTOM_SOURCES else bool(_safe(self._settings, "bridges", False)),
+        }
+        if source in CUSTOM_SOURCES:
+            patch["CustomBridges"] = bridges
+        update_json_file(path, patch)
+        return {"source": source, "path": path, "bridges": len(parse_bridge_lines(bridges))}
 
     def _merged(self, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         merged = dict(self._settings)
@@ -1175,8 +1387,134 @@ class Plugin:
         self._save_settings()
         return await self.detect_cli()
 
+    # ---- sudo / TUN password ---------------------------------------------
+
+    async def get_sudo_status(self) -> Dict[str, Any]:
+        is_root = bool(hasattr(os, "geteuid") and os.geteuid() == 0)
+        return {
+            "is_root": is_root,
+            "ready": is_root or bool(self._sudo_password),
+            "mode": str(_safe(self._settings, "mode", "proxy")),
+        }
+
+    async def set_sudo_password(self, password: str) -> Dict[str, Any]:
+        """Keep the password in memory only. Validate with `sudo -S -v` if not root."""
+        self._sudo_password = password or None
+        is_root = bool(hasattr(os, "geteuid") and os.geteuid() == 0)
+        if is_root:
+            return {"ok": True, "is_root": True, "ready": True,
+                    "note": "Decky backend already runs as root; no sudo needed, but the password was accepted."}
+        if not self._sudo_password:
+            self._sudo_password = None
+            return {"ok": False, "is_root": False, "ready": False, "note": "пустой пароль"}
+        ok = False
+        note = ""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "sudo", "-S", "-v",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            assert proc.stdin
+            proc.stdin.write((self._sudo_password + "\n").encode("utf-8"))
+            await proc.stdin.drain()
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
+            ok = proc.returncode == 0
+            note = out.decode("utf-8", errors="replace").strip()[-200:] if not ok else ""
+        except Exception as e:
+            note = str(e)
+        if not ok:
+            self._sudo_password = None
+        return {"ok": ok, "is_root": False, "ready": ok, "note": note}
+
+    async def clear_sudo_password(self) -> Dict[str, Any]:
+        self._sudo_password = None
+        return {"ok": True}
+
+    # ---- bridge lists ------------------------------------------------------
+
+    async def get_bridges_info(self) -> Dict[str, Any]:
+        source = str(_safe(self._settings, "bridge_source", "auto"))
+        vpn = ""
+        try:
+            with open(self._vpn_bridges_file(), "r", encoding="utf-8") as f:
+                vpn = f.read()
+        except Exception:
+            pass
+        vpn_lines = parse_bridge_lines(vpn)
+        custom_lines = parse_bridge_lines(str(_safe(self._settings, "custom_bridges", "")))
+        return {
+            "source": source,
+            "vpn_russia_count": len(vpn_lines),
+            "vpn_russia_updated_at": _safe(self._settings, "vpn_russia_updated_at", 0),
+            "vpn_russia_preview": vpn_lines[:3],
+            "custom_count": len(custom_lines),
+            "custom_preview": custom_lines[:3],
+            "onionhop_settings_path": self._onionhop_settings_file(),
+        }
+
+    async def set_bridge_source(self, source: str) -> Dict[str, Any]:
+        source = str(source or "auto").strip().lower()
+        if source not in BRIDGE_SOURCES:
+            source = "auto"
+        self._settings["bridge_source"] = source
+        self._save_settings()
+        if source == VPN_RUSSIA_SOURCE:
+            try:
+                with open(self._vpn_bridges_file(), "r", encoding="utf-8") as f:
+                    cached = parse_bridge_lines(f.read())
+            except Exception:
+                cached = []
+            if not cached:
+                fetched = await self.update_vpn_russia_bridges()
+                if not fetched.get("ok"):
+                    return {"ok": False, "source": source,
+                            "error": f"VPN RUSSIA список не загружен: {fetched.get('error')}"}
+        result = self._apply_bridge_source_to_onionhop(source)
+        result.update(await self.get_bridges_info())
+        return result
+
+    async def update_vpn_russia_bridges(self) -> Dict[str, Any]:
+        """Fetch igareck/vpn-configs-for-russia TOR-BRIDGES via mirrors and cache it."""
+        try:
+            data, used = await asyncio.to_thread(
+                fetch_bytes, mirror_urls(VPN_RUSSIA_RAW), 25.0, "VPN RUSSIA bridges"
+            )
+        except Exception:
+            # fallback: GitHub contents API (base64) through the same mirrors
+            blob, used = await asyncio.to_thread(
+                fetch_bytes, mirror_urls(VPN_RUSSIA_API), 25.0, "VPN RUSSIA bridges API"
+            )
+            payload = json.loads(blob.decode("utf-8", errors="replace"))
+            data = base64.b64decode(payload.get("content", ""))
+            if payload.get("encoding") != "base64" and not data:
+                return {"ok": False, "error": "неожиданный формат ответа GitHub API"}
+        lines = parse_bridge_lines(data.decode("utf-8", errors="replace"))
+        if not lines:
+            return {"ok": False, "error": "список мостов пуст или не распознан"}
+        path = self._vpn_bridges_file()
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, path)
+        self._settings["vpn_russia_updated_at"] = time.time()
+        self._save_settings()
+        if str(_safe(self._settings, "bridge_source", "auto")).lower() in CUSTOM_SOURCES:
+            self._apply_bridge_source_to_onionhop(str(self._settings["bridge_source"]))
+        return {"ok": True, "count": len(lines), "via": (used or "").split("/")[2] if used else None,
+                "preview": lines[:3]}
+
+    async def set_custom_bridges(self, text: str) -> Dict[str, Any]:
+        lines = parse_bridge_lines(text or "")
+        self._settings["custom_bridges"] = "\n".join(lines)
+        self._save_settings()
+        if str(_safe(self._settings, "bridge_source", "auto")).lower() in CUSTOM_SOURCES:
+            self._apply_bridge_source_to_onionhop(str(self._settings["bridge_source"]))
+        return {"ok": bool(lines), "count": len(lines), "preview": lines[:3]}
+
     async def connect(self, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        await self._ensure_cli_started()
         merged = self._merged(overrides)
         if overrides:
             for k in (
@@ -1187,6 +1525,8 @@ class Plugin:
                 if k in overrides:
                     self._settings[k] = overrides[k]
             self._save_settings()
+        self._apply_bridge_source_to_onionhop(str(_safe(self._settings, "bridge_source", "auto")))
+        await self._ensure_cli_started()
         result = await self.manager.connect(merged)
         await self._emit_status(await self.manager.refresh_status(self._settings))
         return result

@@ -1,7 +1,7 @@
 # OnionDeck
 
 **Репозиторий:** https://github.com/modernbarbarian/OnionDeck ·
-**Готовый архив для установки:** https://github.com/modernbarbarian/OnionDeck/releases/download/v1.0.0/OnionDeck.zip
+**Готовый архив для установки:** https://github.com/modernbarbarian/OnionDeck/releases/download/v1.1.0/OnionDeck.zip
 (или https://github.com/modernbarbarian/OnionDeck/releases/latest)
 
 **Decky Loader plugin for Steam Deck** that lets you control **[OnionHop](https://github.com/center2055/OnionHop)** (route your traffic through **Tor**) from **Gaming Mode**, without switching to Desktop Mode.
@@ -14,7 +14,7 @@ OnionHop itself is a separate, GPL‑3.0, cross‑platform app by its own author
 
 ## What you get in Gaming Mode
 
-A **OnionDeck** panel in the Decky (Quick Access → Decky) menu:
+Панель **OnionDeck** в меню Decky (Quick Access → Decky). Интерфейс **двуязычный: русский / English** (переключатель вверху, по умолчанию русский; язык сохраняется).
 
 - **Connect / Disconnect** to Tor; live status dot, connection state, current **Tor exit IP**.
 - **New Identity** — request a fresh Tor circuit (`SIGNAL NEWNYM`). Works on **Classic** & **ArtiHop**; **Arti** has no NEWNYM (reconnect instead). 10‑second rate limit enforced by OnionHop.
@@ -22,16 +22,19 @@ A **OnionDeck** panel in the Decky (Quick Access → Decky) menu:
 - **Test Tor connection** — active SOCKS5 `CONNECT` + Tor control check.
 - Truth readouts: Tor **SOCKS** `127.0.0.1:9050`, **HTTP**, Tor control available, **bootstrap %**, **traffic ↓/↑**, engine, mode.
 - **Smart Connect** on/off.
-- **Mode**: *Proxy* (no admin) or *TUN / VPN* (route **all** system traffic; **needs admin/root** — Decky's backend runs as root).
+- **Mode**: *Proxy* (без прав) или *TUN / VPN* (весь системный трафик; нужны права root/sudo). При выборе TUN и нажатии «Подключиться» открывается **окно ввода пароля sudo** (поле скрытого ввода). Пароль живёт **только в памяти**, не пишется в логи/настройки; после отключения плагина он теряется. Бэкенд Decky обычно уже root, поэтому на Steam Deck пароль фактически не требуется — диалог всё равно доступен и используется, если бэкенд запущен не от root.
 - **Tor engine**: `auto` / `classic` (tor) / `arti` / `artihop` (fast 2‑hop; weaker anonymity; bridges ⇒ 3 hops).
 - **Proxy scope** (Proxy mode): `local` (don't touch system proxy), `socks`, `system`. Plus a **system‑proxy** toggle when connected.
-- **Bridges**: on/off; **type** `automatic/obfs4/snowflake/webtunnel/conjure/meek-azure/dnstt/vanilla/custom`; **source** `auto/online/collector/offline/custom`; **SNI/fronts**; **Snowflake AMP**; **scan** + **update** bridges.
+- **Bridges**: on/off; **type** `automatic/obfs4/snowflake/webtunnel/conjure/meek-azure/dnstt/vanilla/custom`; **список мостов**: `auto`, `online`, `collector`, `offline`, **VPN RUSSIA**, **CUSTOM LIST**; **SNI/fronts**; **Snowflake AMP**; **scan** + **update** bridges.
+  - **VPN RUSSIA** — список `TOR_BRIDGES_TOP100.txt` из [igareck/vpn-configs-for-russia](https://github.com/igareck/vpn-configs-for-russia/tree/main/TOR-BRIDGES). Плагин скачивает его (с зеркалами), фильтрует строки мостов и кэширует в `vpn_russia_bridges.txt`; кнопка обновления принудительно тянет свежий список.
+  - **CUSTOM LIST** — текстовое поле, куда пользователь вставляет свои bridge-строки (одна на строку); плагин фильтрует/дедуплицирует и сохраняет их.
+  - Оба списка пишутся в `settings.json` OnionHop как **`Custom list` / `CustomBridges`**, а в `connect` подставляется `--bridge-source custom` и `--bridges on`.
 - **Exit country** (live `exit-country`, `auto` or ISO cc), **entry country**, **pinned exit relay** (40‑hex), **DNS‑over‑Tor provider**, **full DNS‑over‑Tor**.
 - **TUN** options: stack `gvisor/mixed/system`, core `sing-box/xray`. *(TUN needs root + sing‑box/Xray fetched by `deps`. On SteamOS, read‑only rootfs, firewall and SteamOS networking can interfere; Proxy mode is the safe default.)*
 - **LAN sharing** of the SOCKS/HTTP proxy.
 - **Volunteer as Snowflake proxy** (start/stop/status, capacity) — independent of your own connection.
 - **Ensure Tor dependencies** (`deps`: fetch/verify Tor, pluggable transports, sing‑box…).
-- **OnionHop program**: show/re‑detect `OnionHopV3.Cli`; set an explicit path; **Install / update OnionHop CLI** (downloads the official `OnionHopCLI-…linux-{x64,arm64}.tar.gz` from OnionHop's GitHub releases into the plugin's data dir, then runs `deps`).
+- **OnionHop program**: show/re‑detect `OnionHopV3.Cli`; set an explicit path; **Install / update OnionHop CLI** (official `OnionHopCLI-…linux-{x64,arm64}.tar.gz` into the plugin's data dir, then `deps`). **Зеркала загрузки:** GitHub API → `ghproxy.net` → `gh-proxy.com` → `ghfast.top` → `hub.gitmirror.com` → `github.moeyy.xyz`. Если прямой GitHub не отвечает/зависает, плагин перебирает зеркала с таймаутом; проверяет SHA‑256 из релиза, если он доступен. Если API недоступен, берётся тег со страницы `releases/latest` и URL ассета строится по шаблону.
 - **Logs** view of OnionHop CLI output. A raw `run_cli_command` backend passthrough exists for anything not surfaced.
 - **`proxy-scope local` by default** so OnionHop doesn't fight SteamOS's own networking; point Steam/browser at `127.0.0.1:9050`, or use TUN mode.
 
@@ -101,7 +104,7 @@ python3 tests/test_manager.py      # hardware-free backend smoke tests (see test
 4. **Clean shutdown**: `_unload` sends `disconnect`, SIGTERM (OnionHop stops Tor/sing‑box cleanly), then kills the process group. Same on plugin uninstall. Second SIGTERM to OnionHop forces exit (its own behavior).
 5. **Output parsing is best‑effort only**; probes are authoritative. OnionHop version/build differences degrade gracefully (fields become `null`, not fake values).
 
-Backend API (all async, callable from TS `callable<…>("name")`): `get_status`, `get_settings`, `update_settings`, `set_setting`, `get_onionhop_info`, `detect_cli`, `set_cli_path`, `connect`, `disconnect`, `restart`, `new_identity`, `set_exit_country`, `set_system_proxy`, `set_mode`, `set_engine`, `snowflake_start`, `snowflake_stop`, `snowflake_status`, `scan_bridges`, `update_bridges`, `ensure_deps`, `install_onionhop`, `test_tor_connection`, `get_logs`, `clear_logs`, `run_cli_command`. Events: `oniondeck_status`, `oniondeck_log`.
+Backend API (all async, callable from TS `callable<…>("name")`): `get_status`, `get_settings`, `update_settings`, `set_setting`, `get_onionhop_info`, `detect_cli`, `set_cli_path`, `connect`, `disconnect`, `restart`, `new_identity`, `set_exit_country`, `set_system_proxy`, `set_mode`, `set_engine`, `snowflake_start`, `snowflake_stop`, `snowflake_status`, `scan_bridges`, `update_bridges`, `ensure_deps`, `install_onionhop`, `test_tor_connection`, `get_logs`, `clear_logs`, `run_cli_command`, **`get_sudo_status` / `set_sudo_password` / `clear_sudo_password`**, **`set_bridge_source` / `get_bridges_info` / `update_vpn_russia_bridges` / `set_custom_bridges`**. Events: `oniondeck_status`, `oniondeck_log`.
 
 ---
 
