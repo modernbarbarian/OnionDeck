@@ -122,6 +122,10 @@ const setBridgeSource = callable("set_bridge_source");
 const getBridgesInfo = callable("get_bridges_info");
 const updateVpnRussiaBridges = callable("update_vpn_russia_bridges");
 const setCustomBridges = callable("set_custom_bridges");
+const getUpdateInfo = callable("get_update_info");
+const installUpdate = callable("install_update");
+const getUpdateLog = callable("get_update_log");
+const getDiagnostics = callable("get_diagnostics");
 const EMPTY_STATUS = {
     cli_found: false,
     cli_path: null,
@@ -277,6 +281,25 @@ const L = {
     depsChecked: ["Dependencies checked", "Зависимости проверены"],
     vpnUpdated: ["VPN RUSSIA list updated", "Список VPN RUSSIA обновлён"],
     vpnFailed: ["Could not load VPN RUSSIA bridges", "Не удалось загрузить мосты VPN RUSSIA"],
+    updatesTitle: ["Plugin updates", "Обновления плагина"],
+    currentVersion: ["Installed version", "Установленная версия"],
+    checkUpdates: ["Check for updates", "Проверить обновления"],
+    checkingUpdates: ["Checking…", "Проверка…"],
+    updateAvailable: ["Update available", "Доступно обновление"],
+    upToDate: ["Up to date", "Обновлений нет"],
+    installUpdate: ["Install update", "Установить обновление"],
+    installingUpdate: ["Installing…", "Установка…"],
+    updateConfirmTitle: ["Install plugin update?", "Установить обновление плагина?"],
+    updateConfirmDesc: ["The update will replace plugin files and restart Decky Loader. The panel will reload.", "Обновление заменит файлы плагина и перезапустит Decky Loader. Панель перезагрузится."],
+    updateRestart: ["Update installed. Decky Loader is restarting…", "Обновление установлено. Decky Loader перезапускается…"],
+    updateNotAvailable: ["You already have the latest version", "У вас уже последняя версия"],
+    updateLog: ["Update log", "Лог обновления"],
+    showUpdateLog: ["Show update log", "Показать лог обновления"],
+    diagnostics: ["Diagnostics", "Диагностика"],
+    errCliNotFound: ["OnionHop CLI is not installed. Use 'Install / update OnionHop CLI' below.", "OnionHop CLI не установлен. Нажмите «Установить / обновить OnionHop CLI» ниже."],
+    errCliStartFailed: ["OnionHop CLI could not be started. Check the update log and diagnostics.", "Не удалось запустить OnionHop CLI. Проверьте лог обновления и диагностику."],
+    errUpdateCheckFailed: ["Could not reach GitHub releases. Try again later.", "Не удалось связаться с GitHub releases. Повторите позже."],
+    errUpdateFailed: ["Update failed. Check the update log.", "Обновление не удалось. Проверьте лог обновления."],
 };
 // ---------------------------------------------------------------------------
 // Password modal (value never persisted)
@@ -329,6 +352,17 @@ function toast(title, body) {
         /* noop */
     }
 }
+function describeError(res, t) {
+    if (!res || typeof res !== "object")
+        return String(res ?? "unknown error");
+    const code = String(res.code || "").replace(/[^A-Za-z0-9_]/g, "");
+    const key = `err_${code}`;
+    const base = L[key] ? t(key) : "";
+    const detail = res.error ? String(res.error) : "";
+    if (base && detail)
+        return `${base} (${detail.slice(0, 300)})`;
+    return detail || base || "unknown error";
+}
 // ---------------------------------------------------------------------------
 // Content
 // ---------------------------------------------------------------------------
@@ -352,6 +386,14 @@ function Content() {
     const [sfCapacity, setSfCapacity] = SP_REACT.useState("0");
     const [sudoReady, setSudoReady] = SP_REACT.useState(false);
     const [isRoot, setIsRoot] = SP_REACT.useState(false);
+    const [updateInfo, setUpdateInfo] = SP_REACT.useState(null);
+    const [updateBusy, setUpdateBusy] = SP_REACT.useState(false);
+    const [updateMessage, setUpdateMessage] = SP_REACT.useState("");
+    const [showUpdateLog, setShowUpdateLog] = SP_REACT.useState(false);
+    const [updateLogText, setUpdateLogText] = SP_REACT.useState("");
+    const [showDiagnostics, setShowDiagnostics] = SP_REACT.useState(false);
+    const [diagnostics, setDiagnostics] = SP_REACT.useState(null);
+    const [backendError, setBackendError] = SP_REACT.useState("");
     const opts = SP_REACT.useMemo(() => ({
         languages: makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]]),
         engines: makeOpts(lang, [
@@ -408,10 +450,17 @@ function Content() {
     // ---- data loading ----
     const refresh = SP_REACT.useCallback(async () => {
         try {
-            setStatus({ ...EMPTY_STATUS, ...(await getStatus()) });
+            const res = await getStatus();
+            if (res && res.ok === false) {
+                setBackendError(describeError(res, (k) => (L[k] ? L[k][0] : k)));
+            }
+            else {
+                setBackendError("");
+                setStatus({ ...EMPTY_STATUS, ...res });
+            }
         }
-        catch {
-            /* noop */
+        catch (e) {
+            setBackendError(String(e?.message ?? e));
         }
     }, []);
     const loadBridgesInfo = SP_REACT.useCallback(async () => {
@@ -486,7 +535,13 @@ function Content() {
         setBusy(label);
         try {
             const res = await fn();
-            if (okMsg)
+            // Backend methods never throw across Decky's RPC boundary; they return
+            // {ok:false, code, error} instead.  Show it instead of a raw Python error.
+            if (res && typeof res === "object" && res.ok === false && res.error) {
+                toast(t("errorTitle"), describeError(res, t));
+                return res;
+            }
+            if (okMsg && !(res && res.ok === false && !res.error))
                 toast("OnionDeck", okMsg);
             return res;
         }
@@ -523,6 +578,78 @@ function Content() {
             /* noop */
         }
     };
+    const confirmUpdate = () => new Promise((resolve) => {
+        let modal;
+        const render = () => (SP_JSX.jsx(DFL.ConfirmModal, { strTitle: t("updateConfirmTitle"), strDescription: t("updateConfirmDesc"), strOKButtonText: t("ok"), strCancelButtonText: t("cancel"), bDisableBackgroundDismiss: true, onOK: () => { resolve(true); modal.Close(); }, onCancel: () => { resolve(false); modal.Close(); } }));
+        modal = DFL.showModal(render(), undefined, { strTitle: t("updateConfirmTitle") });
+        modal.ClosedPromise.then(() => resolve(false));
+    });
+    const checkUpdates = async () => {
+        setUpdateBusy(true);
+        setUpdateMessage("");
+        try {
+            const res = await getUpdateInfo();
+            setUpdateInfo(res);
+            if (res && res.ok === false)
+                toast(t("errorTitle"), describeError(res, t));
+            else if (res && !res.update_available)
+                toast("OnionDeck", t("updateNotAvailable"));
+        }
+        catch (e) {
+            const msg = String(e?.message ?? e);
+            setUpdateInfo({ ok: false, error: msg });
+            toast(t("errorTitle"), msg);
+        }
+        finally {
+            setUpdateBusy(false);
+        }
+    };
+    const doInstallUpdate = async () => {
+        if (!(await confirmUpdate()))
+            return;
+        setUpdateBusy(true);
+        setUpdateMessage("");
+        try {
+            const res = await installUpdate();
+            if (res && res.ok === false) {
+                setUpdateInfo(res);
+                toast(t("errorTitle"), describeError(res, t));
+            }
+            else if (res && res.updated) {
+                const msg = t("updateRestart");
+                setUpdateMessage(msg);
+                toast("OnionDeck", msg);
+            }
+            else {
+                toast("OnionDeck", t("updateNotAvailable"));
+            }
+        }
+        catch (e) {
+            const msg = String(e?.message ?? e);
+            setUpdateMessage(msg);
+            toast(t("errorTitle"), msg);
+        }
+        finally {
+            setUpdateBusy(false);
+        }
+    };
+    const loadUpdateLog = async () => {
+        try {
+            const res = await getUpdateLog();
+            setUpdateLogText(res?.log ?? "");
+        }
+        catch (e) {
+            setUpdateLogText(String(e?.message ?? e));
+        }
+    };
+    const loadDiagnostics = async () => {
+        try {
+            setDiagnostics(await getDiagnostics());
+        }
+        catch (e) {
+            setDiagnostics({ error: String(e?.message ?? e) });
+        }
+    };
     const changeBridgeSource = async (src) => {
         await setStr("bridge_source", src);
         const res = await run("bridgeSource", () => setBridgeSource(src));
@@ -542,7 +669,7 @@ function Content() {
     const newnymSupported = engine !== "arti";
     const vpnCount = Number(bridgeInfo.vpn_russia_count ?? 0);
     const customCount = Number(bridgeInfo.custom_count ?? 0);
-    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSection, { title: t("appName"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("language"), rgOptions: opts.languages, selectedOption: lang, onChange: (o) => changeLang(String(o.data)) }) }) }), SP_JSX.jsxs(DFL.PanelSection, { title: t("statusTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, width: "100%" }, children: [SP_JSX.jsx("div", { style: { width: 12, height: 12, borderRadius: 6, background: connected ? "#5fbf5f" : status.connecting ? "#e0b030" : "#888" } }), SP_JSX.jsxs("div", { style: { flex: 1 }, children: [SP_JSX.jsx("div", { style: { fontWeight: 600 }, children: connected ? t("connected") : status.connecting ? t("connecting") : t("disconnected") }), SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.7 }, children: [status.connection_status, status.ip ? ` · IP ${status.ip}` : ""] })] }), busy ? SP_JSX.jsx(DFL.Spinner, { width: 18, height: 18 }) : null] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.8, lineHeight: 1.5 }, children: [SP_JSX.jsxs("div", { children: [SP_JSX.jsx("code", { children: t("torSocks") }), ": ", SP_JSX.jsx("code", { children: status.socks }), " ", status.socks_open ? "✓" : "✗"] }), SP_JSX.jsxs("div", { children: [SP_JSX.jsx("code", { children: t("torHttp") }), ": ", SP_JSX.jsx("code", { children: status.http ?? "off" }), " ", status.http ? (status.http_open ? "✓" : "✗") : ""] }), status.tor_control_available ? (SP_JSX.jsxs("div", { children: [t("torControl"), ": \u2713 ", status.tor_version ?? "", " ", status.tor_bootstrap != null ? `· ${t("bootstrap")} ${status.tor_bootstrap}%` : ""] })) : (SP_JSX.jsxs("div", { children: [t("torControl"), ": ", status.tor_control_error ? t("unavailable") : "…"] })), status.tor_control_available ? SP_JSX.jsxs("div", { children: ["\u2193 ", fmtBytes(status.bytes_read), " \u00B7 \u2191 ", fmtBytes(status.bytes_written)] }) : null, SP_JSX.jsxs("div", { children: [t("cli"), ": ", status.cli_running ? t("running") : status.cli_found ? t("found") : t("notFound"), status.cli_version ? ` · ${status.cli_version}` : ""] })] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: connected ? () => run("disconnect", disconnect, t("disconnectedToast")) : doConnect, children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [connected ? SP_JSX.jsx(FaPowerOff, {}) : SP_JSX.jsx(FaShip, {}), connected ? t("disconnect") : t("connect")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy || !connected || !newnymSupported, onClick: () => run("newnym", newIdentity, t("identityToast")), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaRandom, {}), " ", t("newIdentity")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("restart", restart, t("reconnectingToast")), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaSyncAlt, {}), " ", t("reconnect")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("test", async () => {
+    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSection, { title: t("appName"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("language"), rgOptions: opts.languages, selectedOption: lang, onChange: (o) => changeLang(String(o.data)) }) }) }), backendError ? (SP_JSX.jsx(DFL.PanelSection, { title: t("errorTitle"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { color: "#ff9a9a", fontSize: 12, lineHeight: 1.4 }, children: backendError }) }) })) : null, SP_JSX.jsxs(DFL.PanelSection, { title: t("statusTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, width: "100%" }, children: [SP_JSX.jsx("div", { style: { width: 12, height: 12, borderRadius: 6, background: connected ? "#5fbf5f" : status.connecting ? "#e0b030" : "#888" } }), SP_JSX.jsxs("div", { style: { flex: 1 }, children: [SP_JSX.jsx("div", { style: { fontWeight: 600 }, children: connected ? t("connected") : status.connecting ? t("connecting") : t("disconnected") }), SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.7 }, children: [status.connection_status, status.ip ? ` · IP ${status.ip}` : ""] })] }), busy ? SP_JSX.jsx(DFL.Spinner, { width: 18, height: 18 }) : null] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.8, lineHeight: 1.5 }, children: [SP_JSX.jsxs("div", { children: [SP_JSX.jsx("code", { children: t("torSocks") }), ": ", SP_JSX.jsx("code", { children: status.socks }), " ", status.socks_open ? "✓" : "✗"] }), SP_JSX.jsxs("div", { children: [SP_JSX.jsx("code", { children: t("torHttp") }), ": ", SP_JSX.jsx("code", { children: status.http ?? "off" }), " ", status.http ? (status.http_open ? "✓" : "✗") : ""] }), status.tor_control_available ? (SP_JSX.jsxs("div", { children: [t("torControl"), ": \u2713 ", status.tor_version ?? "", " ", status.tor_bootstrap != null ? `· ${t("bootstrap")} ${status.tor_bootstrap}%` : ""] })) : (SP_JSX.jsxs("div", { children: [t("torControl"), ": ", status.tor_control_error ? t("unavailable") : "…"] })), status.tor_control_available ? SP_JSX.jsxs("div", { children: ["\u2193 ", fmtBytes(status.bytes_read), " \u00B7 \u2191 ", fmtBytes(status.bytes_written)] }) : null, SP_JSX.jsxs("div", { children: [t("cli"), ": ", status.cli_running ? t("running") : status.cli_found ? t("found") : t("notFound"), status.cli_version ? ` · ${status.cli_version}` : ""] })] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: connected ? () => run("disconnect", disconnect, t("disconnectedToast")) : doConnect, children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [connected ? SP_JSX.jsx(FaPowerOff, {}) : SP_JSX.jsx(FaShip, {}), connected ? t("disconnect") : t("connect")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy || !connected || !newnymSupported, onClick: () => run("newnym", newIdentity, t("identityToast")), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaRandom, {}), " ", t("newIdentity")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("restart", restart, t("reconnectingToast")), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaSyncAlt, {}), " ", t("reconnect")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("test", async () => {
                                 const r = await testTorConnection();
                                 toast("Tor", r.ok ? t("torTestOk") : `${t("torTestFail")}: socks=${r.socks_open} connect=${r.socks_connect}`);
                                 return r;
@@ -561,8 +688,10 @@ function Content() {
                                 await setCliPath(cliPathDraft.trim());
                                 await loadInfo();
                                 toast("OnionDeck", t("pathSet"));
-                            }, children: t("saveDetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("detect", async () => { const r = await detectCli(); await loadInfo(); return r; }), children: t("redetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("install", installOnionhop, t("installAttempt")).then(loadInfo), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaDownload, {}), " ", t("installCli")] }) }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("logsTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("showLog"), checked: showLogs, onChange: (v) => { setShowLogs(v); if (v)
-                                loadLogs(); } }) }), showLogs ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: loadLogs, children: t("refreshLog") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: logs.join("\n") || t("noOutput") }) })] })) : null] })] }));
+                            }, children: t("saveDetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("detect", async () => { const r = await detectCli(); await loadInfo(); return r; }), children: t("redetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("install", installOnionhop, t("installAttempt")).then(loadInfo), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaDownload, {}), " ", t("installCli")] }) }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("updatesTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.8, lineHeight: 1.5 }, children: [SP_JSX.jsxs("div", { children: [t("currentVersion"), ": ", info.plugin_version ?? String(updateInfo?.current_version ?? "?")] }), updateInfo?.update_available ? (SP_JSX.jsxs("div", { style: { color: "#9fd39f" }, children: [t("updateAvailable"), ": ", String(updateInfo.latest_version ?? "")] })) : updateInfo?.ok ? (SP_JSX.jsx("div", { children: t("upToDate") })) : null, updateMessage ? SP_JSX.jsx("div", { style: { color: "#9fd39f" }, children: updateMessage }) : null] }) }), updateInfo?.update_available ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [updateInfo.notes ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 120, overflow: "auto", whiteSpace: "pre-wrap", opacity: 0.75 }, children: String(updateInfo.notes).slice(0, 1200) }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: updateBusy || !!busy, onClick: doInstallUpdate, children: updateBusy ? t("installingUpdate") : `${t("installUpdate")} ${String(updateInfo.latest_version ?? "")}` }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: updateBusy, onClick: checkUpdates, children: updateBusy && !updateInfo?.update_available ? t("checkingUpdates") : t("checkUpdates") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("showUpdateLog"), checked: showUpdateLog, onChange: (v) => { setShowUpdateLog(v); if (v)
+                                loadUpdateLog(); } }) }), showUpdateLog ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: updateLogText || t("noOutput") }) })) : null] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("logsTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("showLog"), checked: showLogs, onChange: (v) => { setShowLogs(v); if (v)
+                                loadLogs(); } }) }), showLogs ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: loadLogs, children: t("refreshLog") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: logs.join("\n") || t("noOutput") }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("diagnostics"), checked: showDiagnostics, onChange: (v) => { setShowDiagnostics(v); if (v)
+                                loadDiagnostics(); } }) }), showDiagnostics ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: diagnostics ? JSON.stringify(diagnostics, null, 2) : "…" }) })) : null] })] }));
 }
 var index = definePlugin(() => ({
     name: "OnionDeck",

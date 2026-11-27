@@ -150,6 +150,47 @@ def test_build_connect_args():
     print("✓ connect flags, bridge parsing and mirrors")
 
 
+def test_version_and_update_zip():
+    assert main._version_key("v1.2.0") == (1, 2, 0)
+    assert main._version_key("1.10.1-beta") == (1, 10, 1)
+    assert main._version_key("garbage") == (0, 0, 0)
+
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("OnionDeck/plugin.json", json.dumps({"name": "OnionDeck", "api_version": 1}))
+        zf.writestr("OnionDeck/main.py", "class Plugin: pass\n")
+        zf.writestr("OnionDeck/package.json", json.dumps({"version": "1.2.0"}))
+        zf.writestr("OnionDeck/dist/index.js", "// bundle\n")
+    top, manifest = main._validate_plugin_zip(buf.getvalue(), "1.2.0")
+    assert top == "OnionDeck" and manifest["name"] == "OnionDeck"
+
+    bad = io.BytesIO()
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr("other/main.py", "x")
+    try:
+        main._validate_plugin_zip(bad.getvalue())
+        raise AssertionError("foreign plugin zip accepted")
+    except RuntimeError:
+        pass
+    print("✓ version parsing + update ZIP validation")
+
+
+async def test_safe_backend_errors():
+    p = main.Plugin()
+    p._settings = dict(main.DEFAULT_SETTINGS)
+    result = await p.connect()
+    assert result.get("ok") is False and result.get("code") == "cli_not_found", result
+    assert p._last_error and p._last_error["code"] == "cli_not_found", p._last_error
+    # Read-only methods must still work after a failure.
+    settings = await p.get_settings()
+    assert settings["mode"] == "proxy", settings
+    assert isinstance(await p.get_logs(5), list)
+    print("✓ structured backend errors (no raw Python exceptions)")
+
+
 async def test_bridge_lists_and_sudo():
     p = main.Plugin()
     p._settings = dict(main.DEFAULT_SETTINGS)
@@ -172,9 +213,11 @@ async def test_bridge_lists_and_sudo():
 
 async def main_async():
     test_build_connect_args()
+    test_version_and_update_zip()
     await test_manager()
     await test_tor_control()
     await test_socks5_framing()
+    await test_safe_backend_errors()
     await test_bridge_lists_and_sudo()
     print("\nALL TESTS PASSED")
 

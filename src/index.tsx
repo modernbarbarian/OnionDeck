@@ -50,6 +50,10 @@ const setBridgeSource = callable<[source: string], AnyObj>("set_bridge_source");
 const getBridgesInfo = callable<[], AnyObj>("get_bridges_info");
 const updateVpnRussiaBridges = callable<[], AnyObj>("update_vpn_russia_bridges");
 const setCustomBridges = callable<[text: string], AnyObj>("set_custom_bridges");
+const getUpdateInfo = callable<[], AnyObj>("get_update_info");
+const installUpdate = callable<[], AnyObj>("install_update");
+const getUpdateLog = callable<[], AnyObj>("get_update_log");
+const getDiagnostics = callable<[], AnyObj>("get_diagnostics");
 
 // ---------------------------------------------------------------------------
 // Status shape
@@ -240,6 +244,25 @@ const L: Record<string, [string, string]> = {
   depsChecked: ["Dependencies checked", "Зависимости проверены"],
   vpnUpdated: ["VPN RUSSIA list updated", "Список VPN RUSSIA обновлён"],
   vpnFailed: ["Could not load VPN RUSSIA bridges", "Не удалось загрузить мосты VPN RUSSIA"],
+  updatesTitle: ["Plugin updates", "Обновления плагина"],
+  currentVersion: ["Installed version", "Установленная версия"],
+  checkUpdates: ["Check for updates", "Проверить обновления"],
+  checkingUpdates: ["Checking…", "Проверка…"],
+  updateAvailable: ["Update available", "Доступно обновление"],
+  upToDate: ["Up to date", "Обновлений нет"],
+  installUpdate: ["Install update", "Установить обновление"],
+  installingUpdate: ["Installing…", "Установка…"],
+  updateConfirmTitle: ["Install plugin update?", "Установить обновление плагина?"],
+  updateConfirmDesc: ["The update will replace plugin files and restart Decky Loader. The panel will reload.", "Обновление заменит файлы плагина и перезапустит Decky Loader. Панель перезагрузится."],
+  updateRestart: ["Update installed. Decky Loader is restarting…", "Обновление установлено. Decky Loader перезапускается…"],
+  updateNotAvailable: ["You already have the latest version", "У вас уже последняя версия"],
+  updateLog: ["Update log", "Лог обновления"],
+  showUpdateLog: ["Show update log", "Показать лог обновления"],
+  diagnostics: ["Diagnostics", "Диагностика"],
+  errCliNotFound: ["OnionHop CLI is not installed. Use 'Install / update OnionHop CLI' below.", "OnionHop CLI не установлен. Нажмите «Установить / обновить OnionHop CLI» ниже."],
+  errCliStartFailed: ["OnionHop CLI could not be started. Check the update log and diagnostics.", "Не удалось запустить OnionHop CLI. Проверьте лог обновления и диагностику."],
+  errUpdateCheckFailed: ["Could not reach GitHub releases. Try again later.", "Не удалось связаться с GitHub releases. Повторите позже."],
+  errUpdateFailed: ["Update failed. Check the update log.", "Обновление не удалось. Проверьте лог обновления."],
 };
 
 // ---------------------------------------------------------------------------
@@ -320,6 +343,16 @@ function toast(title: string, body: string) {
   }
 }
 
+function describeError(res: any, t: (key: string) => string): string {
+  if (!res || typeof res !== "object") return String(res ?? "unknown error");
+  const code = String(res.code || "").replace(/[^A-Za-z0-9_]/g, "");
+  const key = `err_${code}`;
+  const base = L[key] ? t(key) : "";
+  const detail = res.error ? String(res.error) : "";
+  if (base && detail) return `${base} (${detail.slice(0, 300)})`;
+  return detail || base || "unknown error";
+}
+
 // ---------------------------------------------------------------------------
 // Content
 // ---------------------------------------------------------------------------
@@ -345,6 +378,14 @@ function Content() {
   const [sfCapacity, setSfCapacity] = useState<string>("0");
   const [sudoReady, setSudoReady] = useState(false);
   const [isRoot, setIsRoot] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AnyObj | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateMessage, setUpdateMessage] = useState("");
+  const [showUpdateLog, setShowUpdateLog] = useState(false);
+  const [updateLogText, setUpdateLogText] = useState("");
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<AnyObj | null>(null);
+  const [backendError, setBackendError] = useState("");
 
   const opts = useMemo(
     () => ({
@@ -406,9 +447,15 @@ function Content() {
   // ---- data loading ----
   const refresh = useCallback(async () => {
     try {
-      setStatus({ ...EMPTY_STATUS, ...(await getStatus()) });
-    } catch {
-      /* noop */
+      const res = await getStatus();
+      if (res && res.ok === false) {
+        setBackendError(describeError(res, (k) => (L[k] ? L[k][0] : k)));
+      } else {
+        setBackendError("");
+        setStatus({ ...EMPTY_STATUS, ...res });
+      }
+    } catch (e: any) {
+      setBackendError(String(e?.message ?? e));
     }
   }, []);
 
@@ -488,7 +535,13 @@ function Content() {
       setBusy(label);
       try {
         const res = await fn();
-        if (okMsg) toast("OnionDeck", okMsg);
+        // Backend methods never throw across Decky's RPC boundary; they return
+        // {ok:false, code, error} instead.  Show it instead of a raw Python error.
+        if (res && typeof res === "object" && res.ok === false && res.error) {
+          toast(t("errorTitle"), describeError(res, t));
+          return res;
+        }
+        if (okMsg && !(res && res.ok === false && !res.error)) toast("OnionDeck", okMsg);
         return res;
       } catch (e: any) {
         toast(t("errorTitle"), e?.message ? String(e.message) : String(e));
@@ -524,6 +577,83 @@ function Content() {
     }
   };
 
+  const confirmUpdate = () =>
+    new Promise<boolean>((resolve) => {
+      let modal: ShowModalResult;
+      const render = () => (
+        <ConfirmModal
+          strTitle={t("updateConfirmTitle")}
+          strDescription={t("updateConfirmDesc")}
+          strOKButtonText={t("ok")}
+          strCancelButtonText={t("cancel")}
+          bDisableBackgroundDismiss={true}
+          onOK={() => { resolve(true); modal.Close(); }}
+          onCancel={() => { resolve(false); modal.Close(); }}
+        />
+      );
+      modal = showModal(render(), undefined, { strTitle: t("updateConfirmTitle") });
+      modal.ClosedPromise.then(() => resolve(false));
+    });
+
+  const checkUpdates = async () => {
+    setUpdateBusy(true);
+    setUpdateMessage("");
+    try {
+      const res = await getUpdateInfo();
+      setUpdateInfo(res);
+      if (res && res.ok === false) toast(t("errorTitle"), describeError(res, t));
+      else if (res && !res.update_available) toast("OnionDeck", t("updateNotAvailable"));
+    } catch (e: any) {
+      const msg = String(e?.message ?? e);
+      setUpdateInfo({ ok: false, error: msg });
+      toast(t("errorTitle"), msg);
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const doInstallUpdate = async () => {
+    if (!(await confirmUpdate())) return;
+    setUpdateBusy(true);
+    setUpdateMessage("");
+    try {
+      const res = await installUpdate();
+      if (res && res.ok === false) {
+        setUpdateInfo(res);
+        toast(t("errorTitle"), describeError(res, t));
+      } else if (res && res.updated) {
+        const msg = t("updateRestart");
+        setUpdateMessage(msg);
+        toast("OnionDeck", msg);
+      } else {
+        toast("OnionDeck", t("updateNotAvailable"));
+      }
+    } catch (e: any) {
+      const msg = String(e?.message ?? e);
+      setUpdateMessage(msg);
+      toast(t("errorTitle"), msg);
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const loadUpdateLog = async () => {
+    try {
+      const res = await getUpdateLog();
+      setUpdateLogText(res?.log ?? "");
+    } catch (e: any) {
+      setUpdateLogText(String(e?.message ?? e));
+    }
+  };
+
+  const loadDiagnostics = async () => {
+    try {
+      setDiagnostics(await getDiagnostics());
+    } catch (e: any) {
+      setDiagnostics({ error: String(e?.message ?? e) });
+    }
+  };
+
   const changeBridgeSource = async (src: string) => {
     await setStr("bridge_source", src);
     const res = await run("bridgeSource", () => setBridgeSource(src));
@@ -552,6 +682,14 @@ function Content() {
           <DropdownItem label={t("language")} rgOptions={opts.languages} selectedOption={lang} onChange={(o) => changeLang(String(o.data) as Lang)} />
         </PanelSectionRow>
       </PanelSection>
+
+      {backendError ? (
+        <PanelSection title={t("errorTitle")}>
+          <PanelSectionRow>
+            <div style={{ color: "#ff9a9a", fontSize: 12, lineHeight: 1.4 }}>{backendError}</div>
+          </PanelSectionRow>
+        </PanelSection>
+      ) : null}
 
       {/* ===================== Status ===================== */}
       <PanelSection title={t("statusTitle")}>
@@ -787,6 +925,58 @@ function Content() {
         </PanelSectionRow>
       </PanelSection>
 
+      {/* ===================== Updates ===================== */}
+      <PanelSection title={t("updatesTitle")}>
+        <PanelSectionRow>
+          <div style={{ fontSize: 12, opacity: 0.8, lineHeight: 1.5 }}>
+            <div>{t("currentVersion")}: {info.plugin_version ?? String(updateInfo?.current_version ?? "?")}</div>
+            {updateInfo?.update_available ? (
+              <div style={{ color: "#9fd39f" }}>
+                {t("updateAvailable")}: {String(updateInfo.latest_version ?? "")}
+              </div>
+            ) : updateInfo?.ok ? (
+              <div>{t("upToDate")}</div>
+            ) : null}
+            {updateMessage ? <div style={{ color: "#9fd39f" }}>{updateMessage}</div> : null}
+          </div>
+        </PanelSectionRow>
+        {updateInfo?.update_available ? (
+          <>
+            {updateInfo.notes ? (
+              <PanelSectionRow>
+                <pre style={{ fontSize: 10, maxHeight: 120, overflow: "auto", whiteSpace: "pre-wrap", opacity: 0.75 }}>
+                  {String(updateInfo.notes).slice(0, 1200)}
+                </pre>
+              </PanelSectionRow>
+            ) : null}
+            <PanelSectionRow>
+              <ButtonItem layout="below" disabled={updateBusy || !!busy} onClick={doInstallUpdate}>
+                {updateBusy ? t("installingUpdate") : `${t("installUpdate")} ${String(updateInfo.latest_version ?? "")}`}
+              </ButtonItem>
+            </PanelSectionRow>
+          </>
+        ) : null}
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={updateBusy} onClick={checkUpdates}>
+            {updateBusy && !updateInfo?.update_available ? t("checkingUpdates") : t("checkUpdates")}
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label={t("showUpdateLog")}
+            checked={showUpdateLog}
+            onChange={(v) => { setShowUpdateLog(v); if (v) loadUpdateLog(); }}
+          />
+        </PanelSectionRow>
+        {showUpdateLog ? (
+          <PanelSectionRow>
+            <pre style={{ fontSize: 10, maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }}>
+              {updateLogText || t("noOutput")}
+            </pre>
+          </PanelSectionRow>
+        ) : null}
+      </PanelSection>
+
       {/* ===================== Logs ===================== */}
       <PanelSection title={t("logsTitle")}>
         <PanelSectionRow><ToggleField label={t("showLog")} checked={showLogs} onChange={(v) => { setShowLogs(v); if (v) loadLogs(); }} /></PanelSectionRow>
@@ -799,6 +989,20 @@ function Content() {
               </pre>
             </PanelSectionRow>
           </>
+        ) : null}
+        <PanelSectionRow>
+          <ToggleField
+            label={t("diagnostics")}
+            checked={showDiagnostics}
+            onChange={(v) => { setShowDiagnostics(v); if (v) loadDiagnostics(); }}
+          />
+        </PanelSectionRow>
+        {showDiagnostics ? (
+          <PanelSectionRow>
+            <pre style={{ fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }}>
+              {diagnostics ? JSON.stringify(diagnostics, null, 2) : "…"}
+            </pre>
+          </PanelSectionRow>
         ) : null}
       </PanelSection>
     </>

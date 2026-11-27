@@ -23,18 +23,24 @@ from __future__ import annotations
 import asyncio
 import base64
 import collections
+import functools
 import hashlib
+import io
 import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import signal
+import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import traceback
 import urllib.request
+import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 
 import decky  # provided by Decky Loader
@@ -69,6 +75,12 @@ CLI_SEARCH_DIRS = (
 
 ONIONHOP_GITHUB_LATEST = "https://api.github.com/repos/center2055/OnionHop/releases/latest"
 ONIONHOP_RELEASES_LATEST = "https://github.com/center2055/OnionHop/releases/latest"
+
+# OnionDeck's own releases (self-update).
+PLUGIN_GITHUB_REPO = "modernbarbarian/OnionDeck"
+UPDATE_API_LATEST = f"https://api.github.com/repos/{PLUGIN_GITHUB_REPO}/releases/latest"
+UPDATE_RELEASES_LATEST = f"https://github.com/{PLUGIN_GITHUB_REPO}/releases/latest"
+UPDATE_ASSET_NAME = "OnionDeck.zip"
 
 # Public mirrors. Each prefix is prepended to the original https:// URL.
 # Direct GitHub is tried first; if it stalls or fails we walk down the list.
@@ -216,6 +228,52 @@ def _safe(settings: Dict[str, Any], key: str, default: Any) -> Any:
 
 def _norm_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+class OnionDeckError(RuntimeError):
+    """An expected, user-actionable backend failure."""
+
+    def __init__(self, message: str, code: str = "error", hint: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+        self.hint = hint
+
+
+def _safe_call(func):
+    """
+    Never let a plugin method raise across Decky's RPC boundary.
+
+    Decky turns any backend exception into a raw "Python Error" toast.  A
+    structured ``{ok: false, code, error}`` result lets the UI show a useful,
+    localized message and keeps a traceback in the plugin log for diagnosis.
+    """
+
+    @functools.wraps(func)
+    async def wrapper(self, *args, **kwargs):
+        try:
+            return await func(self, *args, **kwargs)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            tb = traceback.format_exc()
+            code = getattr(e, "code", "error")
+            hint = getattr(e, "hint", "")
+            message = str(e) or type(e).__name__
+            _log(f"{func.__name__} failed [{code}]: {message}\n{tb}")
+            try:
+                self._last_error = {
+                    "method": func.__name__,
+                    "code": code,
+                    "error": message,
+                    "hint": hint,
+                    "time": time.time(),
+                    "traceback": tb[-4000:],
+                }
+            except Exception:
+                pass
+            return {"ok": False, "code": code, "error": message, "hint": hint, "method": func.__name__}
+
+    return wrapper
 
 
 # ---------------------------------------------------------------------------
@@ -580,14 +638,23 @@ class OnionHopManager:
             await self._read_initial_prompt(timeout=10.0)   # consume banner + first idle prompt
         except Exception as e:
             _log(f"initial prompt failed: {e}")
-        try:
-            await self._run_cli_command("json on", timeout=10.0)
-        except Exception as e:
-            _log(f"json on failed: {e}")
-        try:
-            await self._run_cli_command("logs off", timeout=8.0)
-        except Exception as e:
-            _log(f"logs off failed: {e}")
+            if not self.is_running():
+                tail = "\n".join(list(self.output)[-10:])
+                self.proc = None
+                raise RuntimeError(
+                    f"OnionHop CLI exited during startup ({type(e).__name__}: {e})" + (f"\n{tail}" if tail else "")
+                )
+        for command, timeout in (("json on", 10.0), ("logs off", 8.0)):
+            try:
+                await self._run_cli_command(command, timeout=timeout)
+            except Exception as e:
+                _log(f"{command} failed: {e}")
+                if not self.is_running():
+                    break
+        if not self.is_running():
+            tail = "\n".join(list(self.output)[-10:])
+            self.proc = None
+            raise RuntimeError("OnionHop CLI is not running after startup" + (f"\n{tail}" if tail else ""))
 
     async def stop_cli(self) -> None:
         proc = self.proc
@@ -1192,6 +1259,256 @@ def _install_onionhop_blocking(runtime_dir: str) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# OnionDeck self-update helpers
+# ---------------------------------------------------------------------------
+
+
+def _version_key(value: Any) -> Tuple[int, int, int]:
+    """Turn 'v1.2.3', '1.2.3-beta' or '1.2' into a comparable tuple."""
+    m = re.search(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", str(value or ""))
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0))
+
+
+def _plugin_version() -> str:
+    try:
+        value = getattr(decky, "DECKY_PLUGIN_VERSION", "")
+        if value:
+            return str(value)
+    except Exception:
+        pass
+    try:
+        with open(os.path.join(str(decky.DECKY_PLUGIN_DIR), "package.json"), "r", encoding="utf-8") as f:
+            return str(json.load(f).get("version") or "0.0.0")
+    except Exception:
+        return "0.0.0"
+
+
+def _release_from_api(data: Dict[str, Any]) -> Dict[str, Any]:
+    tag = str(data.get("tag_name") or "")
+    assets = data.get("assets") or []
+    asset_url = ""
+    for asset in assets:
+        if (asset.get("name") or "") == UPDATE_ASSET_NAME:
+            asset_url = str(asset.get("browser_download_url") or "")
+            break
+    if not asset_url:
+        for asset in assets:
+            name = str(asset.get("name") or "")
+            if name.lower().endswith(".zip") and "oniondeck" in name.lower():
+                asset_url = str(asset.get("browser_download_url") or "")
+                break
+    if not asset_url and tag:
+        asset_url = f"https://github.com/{PLUGIN_GITHUB_REPO}/releases/download/{tag}/{UPDATE_ASSET_NAME}"
+    return {
+        "tag": tag,
+        "html_url": str(data.get("html_url") or f"https://github.com/{PLUGIN_GITHUB_REPO}/releases/tag/{tag}"),
+        "notes": str(data.get("body") or ""),
+        "published_at": data.get("published_at"),
+        "asset_url": asset_url,
+        "source": "api.github.com",
+    }
+
+
+def _latest_plugin_release() -> Dict[str, Any]:
+    """Find the newest OnionDeck release, tolerating blocked GitHub API access."""
+    errors: List[str] = []
+    for url in mirror_urls(UPDATE_API_LATEST):
+        try:
+            req = urllib.request.Request(
+                url, headers={**_HTTP_HEADERS, "Accept": "application/vnd.github+json"}
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(data, dict) and data.get("tag_name"):
+                return _release_from_api(data)
+        except Exception as e:
+            host = url.split("/")[2] if "://" in url else url
+            errors.append(f"{host}: {type(e).__name__}")
+
+    # Fallback: follow the releases/latest redirect (or parse a mirror's HTML).
+    for url in mirror_urls(UPDATE_RELEASES_LATEST):
+        try:
+            req = urllib.request.Request(url, headers=_HTTP_HEADERS)
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                final_url = resp.geturl()
+                body = resp.read(512 * 1024).decode("utf-8", errors="replace")
+            match = re.search(r"/releases/tag/([^/?#\"'<> ]+)", final_url)
+            if not match:
+                match = re.search(r"/releases/tag/([^/?#\"'<> ]+)", body)
+            if match:
+                tag = match.group(1)
+                return {
+                    "tag": tag,
+                    "html_url": f"https://github.com/{PLUGIN_GITHUB_REPO}/releases/tag/{tag}",
+                    "notes": "",
+                    "published_at": None,
+                    "asset_url": f"https://github.com/{PLUGIN_GITHUB_REPO}/releases/download/{tag}/{UPDATE_ASSET_NAME}",
+                    "source": url.split("/")[2] if "://" in url else url,
+                }
+        except Exception as e:
+            host = url.split("/")[2] if "://" in url else url
+            errors.append(f"{host}: {type(e).__name__}")
+
+    raise RuntimeError("could not reach GitHub releases (" + ", ".join(errors) + ")")
+
+
+def _validate_plugin_zip(data: bytes, expected_version: str = "") -> Tuple[str, Dict[str, Any]]:
+    """Reject anything that is not a safe, single-folder OnionDeck plugin ZIP."""
+    if len(data) < 200:
+        raise RuntimeError("update archive is suspiciously small")
+    if len(data) > 80 * 1024 * 1024:
+        raise RuntimeError("update archive is too large")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except Exception as e:
+        raise RuntimeError(f"update archive is not a valid ZIP: {e}")
+
+    with archive:
+        infos = archive.infolist()
+        if not infos:
+            raise RuntimeError("update archive is empty")
+        total = sum(max(0, info.file_size) for info in infos)
+        if total > 200 * 1024 * 1024:
+            raise RuntimeError("update archive expands to more than 200 MB")
+
+        tops = set()
+        for info in infos:
+            name = info.filename.replace("\\", "/")
+            if name.startswith("/") or name == ".." or name.startswith("../") or "/../" in name:
+                raise RuntimeError(f"unsafe path in update archive: {name}")
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise RuntimeError(f"symlink in update archive is not allowed: {name}")
+            if name.strip("/"):
+                tops.add(name.split("/", 1)[0])
+        if len(tops) != 1:
+            raise RuntimeError(
+                "update archive must contain exactly one top-level folder, found: "
+                + ", ".join(sorted(tops)[:5])
+            )
+        top = tops.pop()
+        if top in ("", ".", ".."):
+            raise RuntimeError("invalid top-level folder in update archive")
+
+        names = set(archive.namelist())
+        manifest_name = f"{top}/plugin.json"
+        if manifest_name not in names:
+            raise RuntimeError("update archive is missing plugin.json")
+        try:
+            manifest = json.loads(archive.read(manifest_name).decode("utf-8"))
+        except Exception as e:
+            raise RuntimeError(f"update archive has an invalid plugin.json: {e}")
+        if not isinstance(manifest, dict) or manifest.get("name") != PLUGIN_NAME:
+            raise RuntimeError("update archive is for a different plugin")
+        if f"{top}/main.py" not in names:
+            raise RuntimeError("update archive is missing main.py")
+
+        package_version = ""
+        package_name = f"{top}/package.json"
+        if package_name in names:
+            try:
+                package = json.loads(archive.read(package_name).decode("utf-8"))
+                package_version = str(package.get("version") or "")
+            except Exception:
+                package_version = ""
+        if expected_version and package_version:
+            if _version_key(package_version) != _version_key(expected_version):
+                raise RuntimeError(
+                    f"update archive version {package_version} does not match release {expected_version}"
+                )
+        manifest["_package_version"] = package_version
+        return top, manifest
+
+
+def _extract_plugin_zip(data: bytes, destination: str, top: str) -> str:
+    os.makedirs(destination, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        archive.extractall(destination)
+    return os.path.join(destination, top)
+
+
+def _write_update_script(
+    plugin_dir: str, staged_root: str, update_dir: str, version: str
+) -> Tuple[str, str, str]:
+    """Write a detached shell script that swaps the plugin and restarts Decky."""
+    backup_dir = os.path.join(update_dir, "backup")
+    log_path = os.path.join(update_dir, "update.log")
+    script_path = os.path.join(update_dir, "apply-update.sh")
+    q = shlex.quote
+    script = f"""#!/bin/sh
+set -eu
+exec >>{q(log_path)} 2>&1
+echo "=== OnionDeck update {version} $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+sleep 3
+PLUGIN_DIR={q(plugin_dir)}
+STAGED={q(staged_root)}
+BACKUP={q(backup_dir)}
+case "$PLUGIN_DIR" in
+  */plugins/*) ;;
+  *) echo "refusing: unexpected plugin dir $PLUGIN_DIR"; exit 1 ;;
+esac
+[ -f "$PLUGIN_DIR/plugin.json" ] || {{ echo "refusing: $PLUGIN_DIR/plugin.json missing"; exit 1; }}
+[ -f "$STAGED/plugin.json" ] || {{ echo "refusing: $STAGED/plugin.json missing"; exit 1; }}
+rm -rf "$BACKUP"
+echo "backing up to $BACKUP"
+cp -a "$PLUGIN_DIR" "$BACKUP"
+echo "replacing $PLUGIN_DIR"
+rm -rf "$PLUGIN_DIR"
+if ! mv "$STAGED" "$PLUGIN_DIR"; then
+  echo "move failed; restoring backup"
+  cp -a "$BACKUP" "$PLUGIN_DIR" || true
+  exit 1
+fi
+chown -R --reference="$BACKUP" "$PLUGIN_DIR" 2>/dev/null || chown -R root:root "$PLUGIN_DIR" 2>/dev/null || true
+chmod 755 "$PLUGIN_DIR" 2>/dev/null || true
+echo "update applied; restarting Decky Loader"
+systemctl --no-block restart plugin_loader.service 2>/dev/null || \\
+  systemctl --no-block restart plugin_loader 2>/dev/null || \\
+  echo "could not restart plugin_loader.service automatically; reboot to finish"
+echo "done"
+"""
+    with open(script_path, "w", encoding="utf-8") as f:
+        f.write(script)
+    os.chmod(script_path, 0o700)
+    return script_path, log_path, backup_dir
+
+
+def _schedule_update(
+    plugin_dir: str, staged_root: str, update_dir: str, version: str
+) -> Dict[str, Any]:
+    script_path, log_path, backup_dir = _write_update_script(
+        plugin_dir, staged_root, update_dir, version
+    )
+    log = None
+    try:
+        log = open(log_path, "ab", buffering=0)
+        stdout = log
+    except Exception:
+        stdout = subprocess.DEVNULL
+    try:
+        proc = subprocess.Popen(
+            ["sh", script_path],
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stdout,
+            start_new_session=True,
+            close_fds=True,
+            cwd=update_dir,
+        )
+    finally:
+        if log is not None:
+            log.close()
+    return {
+        "script": script_path,
+        "log": log_path,
+        "backup": backup_dir,
+        "pid": proc.pid,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Decky plugin
 # ---------------------------------------------------------------------------
 
@@ -1204,6 +1521,8 @@ class Plugin:
         self._stopping = False
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self._sudo_password: Optional[str] = None   # memory only, never persisted or logged
+        self._last_error: Optional[Dict[str, Any]] = None
+        self._update_in_progress = False
 
     # ---- settings persistence --------------------------------------------
 
@@ -1233,11 +1552,18 @@ class Plugin:
     # ---- lifecycle --------------------------------------------------------
 
     async def _main(self) -> None:
-        self._settings = self._load_settings()
-        self.loop = asyncio.get_running_loop()
-        _log(f"{PLUGIN_NAME} loaded; runtime={self.manager.runtime_dir()}")
-        self._poll_task = asyncio.create_task(self._poll_loop())
-        await self._emit_status(await self.manager.refresh_status(self._settings, poll_cli=False))
+        try:
+            self._settings = self._load_settings()
+            self.loop = asyncio.get_running_loop()
+            _log(
+                f"{PLUGIN_NAME} {_plugin_version()} loaded; python={platform.python_version()}; "
+                f"runtime={self.manager.runtime_dir()}"
+            )
+            self._poll_task = asyncio.create_task(self._poll_loop())
+            await self._emit_status(await self.manager.refresh_status(self._settings, poll_cli=False))
+        except Exception as e:
+            _log(f"{PLUGIN_NAME} _main failed: {e}\n{traceback.format_exc()}")
+            raise
 
     async def _unload(self) -> None:
         self._stopping = True
@@ -1286,16 +1612,28 @@ class Plugin:
             return
         cli = self.manager.find_cli(str(_safe(self._settings, "cli_path", "")))
         if not cli:
-            raise RuntimeError(
-                "OnionHop CLI (OnionHopV3.Cli) not found. Install OnionHop V3 Linux CLI, set its path, "
-                "or use 'Install OnionHop CLI' in the plugin."
+            raise OnionDeckError(
+                "OnionHop CLI (OnionHopV3.Cli) не найден. Нажмите «Установить OnionHop CLI» "
+                "или укажите путь в разделе «Программа OnionHop». / OnionHop CLI was not found: "
+                "use 'Install OnionHop CLI' or set its path.",
+                code="cli_not_found",
+                hint="install_onionhop",
             )
         mode = str(_safe(self._settings, "mode", "proxy")).lower()
-        await self.manager.start_cli(
-            cli,
-            sudo_password=self._sudo_password if mode == "tun" else None,
-            run_as_user=getattr(decky, "DECKY_USER", None),
-        )
+        try:
+            await self.manager.start_cli(
+                cli,
+                sudo_password=self._sudo_password if mode == "tun" else None,
+                run_as_user=getattr(decky, "DECKY_USER", None),
+            )
+        except Exception as e:
+            await self.manager.stop_cli()
+            tail = "\n".join(list(self.manager.output)[-10:])
+            detail = f": {e}" + (f"\n{tail}" if tail else "")
+            raise OnionDeckError(
+                "Не удалось запустить OnionHop CLI / could not start OnionHop CLI" + detail,
+                code="cli_start_failed",
+            ) from e
 
     def _onionhop_settings_file(self) -> str:
         config = os.path.join(self.manager.runtime_dir(), "onionhop", "config", "OnionHop")
@@ -1362,6 +1700,8 @@ class Plugin:
         cli = self.manager.find_cli(configured)
         info: Dict[str, Any] = {
             "plugin": PLUGIN_NAME,
+            "plugin_version": _plugin_version(),
+            "python_version": platform.python_version(),
             "cli_found": bool(cli),
             "cli_path": cli,
             "configured_path": configured,
@@ -1609,8 +1949,194 @@ class Plugin:
                 res["deps"] = {"ok": False, "error": str(e)}
         return res
 
+    # ---- self-update -------------------------------------------------------
+
+    async def get_update_info(self) -> Dict[str, Any]:
+        """Check GitHub releases for a newer OnionDeck (safe, no download)."""
+        current = _plugin_version()
+        try:
+            release = await asyncio.to_thread(_latest_plugin_release)
+        except Exception as e:
+            return {
+                "ok": False,
+                "code": "update_check_failed",
+                "error": str(e),
+                "current_version": current,
+                "checked_at": time.time(),
+            }
+        tag = str(release.get("tag") or "")
+        latest = tag.lstrip("vV")
+        current_key = _version_key(current)
+        latest_key = _version_key(latest)
+        available = latest_key > current_key and latest_key != (0, 0, 0)
+        return {
+            "ok": True,
+            "current_version": current,
+            "latest_version": latest,
+            "latest_tag": tag,
+            "update_available": available,
+            "release_url": release.get("html_url"),
+            "notes": (release.get("notes") or "")[:4000],
+            "published_at": release.get("published_at"),
+            "asset_url": release.get("asset_url"),
+            "source": release.get("source"),
+            "checked_at": time.time(),
+        }
+
+    async def install_update(self) -> Dict[str, Any]:
+        """Download the release ZIP, validate it, then swap files and restart Decky."""
+        if self._update_in_progress:
+            return {
+                "ok": False,
+                "code": "update_in_progress",
+                "error": "update already scheduled; wait for Decky to restart",
+            }
+        info = await self.get_update_info()
+        if not info.get("ok"):
+            return info
+        if not info.get("update_available"):
+            return {
+                "ok": True,
+                "updated": False,
+                "current_version": info.get("current_version"),
+                "latest_version": info.get("latest_version"),
+            }
+        asset_url = str(info.get("asset_url") or "")
+        tag = str(info.get("latest_tag") or info.get("latest_version") or "")
+        if not asset_url:
+            return {
+                "ok": False,
+                "code": "update_no_asset",
+                "error": f"no OnionDeck.zip asset in release {tag or '?'}",
+            }
+
+        self._update_in_progress = True
+        try:
+            data, used = await asyncio.to_thread(
+                fetch_bytes, mirror_urls(asset_url), 180.0, "OnionDeck update"
+            )
+            top, _manifest = _validate_plugin_zip(data, str(info.get("latest_version") or ""))
+
+            update_dir = os.path.join(self.manager.runtime_dir(), "update")
+            os.makedirs(update_dir, exist_ok=True)
+            tag_safe = re.sub(r"[^A-Za-z0-9._-]+", "_", tag) or "latest"
+            zip_path = os.path.join(update_dir, f"OnionDeck-{tag_safe}.zip")
+            tmp_zip = zip_path + ".tmp"
+            with open(tmp_zip, "wb") as f:
+                f.write(data)
+            os.replace(tmp_zip, zip_path)
+
+            stage_parent = os.path.join(update_dir, f"stage-{tag_safe}")
+            shutil.rmtree(stage_parent, ignore_errors=True)
+            os.makedirs(stage_parent, exist_ok=True)
+            staged_root = _extract_plugin_zip(data, stage_parent, top)
+
+            # Refuse to install a broken backend: compile the new main.py first.
+            compile_proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "py_compile", os.path.join(staged_root, "main.py"),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            compile_out, _ = await asyncio.wait_for(compile_proc.communicate(), timeout=45)
+            if compile_proc.returncode != 0:
+                raise RuntimeError(
+                    "new main.py failed to compile: "
+                    + compile_out.decode("utf-8", errors="replace")[-1000:]
+                )
+
+            plugin_dir = os.path.realpath(str(decky.DECKY_PLUGIN_DIR or ""))
+            if not plugin_dir or not os.path.isfile(os.path.join(plugin_dir, "plugin.json")):
+                raise RuntimeError("could not locate the installed OnionDeck directory")
+            scheduled = _schedule_update(plugin_dir, staged_root, update_dir, tag)
+        except OnionDeckError:
+            self._update_in_progress = False
+            raise
+        except Exception as e:
+            self._update_in_progress = False
+            raise OnionDeckError(
+                "Не удалось установить обновление / could not install update: " + str(e),
+                code="update_failed",
+            ) from e
+
+        # If the loader restart fails, allow retry after a minute.
+        try:
+            asyncio.get_running_loop().call_later(
+                60, setattr, self, "_update_in_progress", False
+            )
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "updated": True,
+            "version": info.get("latest_version"),
+            "tag": tag,
+            "restarting": True,
+            "via": (used or "").split("/")[2] if used else None,
+            "log": scheduled["log"],
+            "backup": scheduled["backup"],
+        }
+
+    async def get_update_log(self) -> Dict[str, Any]:
+        path = os.path.join(self.manager.runtime_dir(), "update", "update.log")
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 12000))
+                return {"ok": True, "log": f.read()}
+        except FileNotFoundError:
+            return {"ok": True, "log": ""}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def get_diagnostics(self) -> Dict[str, Any]:
+        """Everything needed to diagnose a backend failure, without passwords."""
+        cli = self.manager.find_cli(str(_safe(self._settings, "cli_path", "")))
+        dirs = {
+            "plugin": str(getattr(decky, "DECKY_PLUGIN_DIR", "")),
+            "settings": self.manager.settings_dir(),
+            "runtime": self.manager.runtime_dir(),
+            "tor_data": self.manager.tor_data_dir(),
+            "onionhop_settings": self._onionhop_settings_file(),
+        }
+        writable = {}
+        for key in ("settings", "runtime"):
+            try:
+                writable[key] = os.access(dirs[key], os.W_OK)
+            except Exception:
+                writable[key] = False
+        try:
+            settings = dict(self._settings)
+            settings.pop("custom_bridges", None)
+        except Exception:
+            settings = {}
+        return {
+            "ok": True,
+            "plugin": PLUGIN_NAME,
+            "plugin_version": _plugin_version(),
+            "python_version": platform.python_version(),
+            "python_executable": sys.executable,
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+            "is_root": bool(hasattr(os, "geteuid") and os.geteuid() == 0),
+            "user": str(getattr(decky, "DECKY_USER", "")),
+            "user_home": self.manager.user_home(),
+            "dirs": dirs,
+            "writable": writable,
+            "cli_found": bool(cli),
+            "cli_path": cli,
+            "cli_running": self.manager.is_running(),
+            "cli_version": await self.manager.version() if self.manager.is_running() else None,
+            "last_error": self._last_error,
+            "settings": settings,
+            "recent_logs": list(self.manager.logs)[-60:],
+        }
+
     async def get_logs(self, limit: int = 200) -> List[str]:
-        return list(self.manager.logs)[-max(1, int(limit or 200)):]
+        try:
+            return list(self.manager.logs)[-max(1, int(limit or 200)):]
+        except Exception as e:
+            _log(f"get_logs failed: {e}")
+            return [f"error: {e}"]
 
     async def clear_logs(self) -> Dict[str, Any]:
         self.manager.logs.clear()
@@ -1643,3 +2169,15 @@ class Plugin:
             ok = False
             err = str(e)
         return {"ok": ok, "error": err, "output": list(self.manager.output)[before:][-60:]}
+
+
+def _install_safe_methods(cls: type) -> None:
+    """Wrap every public coroutine so Decky never sees a raw exception."""
+    for name, value in list(vars(cls).items()):
+        if name.startswith("_") or name == "get_logs":
+            continue
+        if asyncio.iscoroutinefunction(value):
+            setattr(cls, name, _safe_call(value))
+
+
+_install_safe_methods(Plugin)

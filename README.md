@@ -1,7 +1,7 @@
 # OnionDeck
 
 **Репозиторий:** https://github.com/modernbarbarian/OnionDeck ·
-**Готовый архив для установки:** https://github.com/modernbarbarian/OnionDeck/releases/download/v1.1.0/OnionDeck.zip
+**Готовый архив для установки:** https://github.com/modernbarbarian/OnionDeck/releases/download/v1.2.0/OnionDeck.zip
 (или https://github.com/modernbarbarian/OnionDeck/releases/latest)
 
 **Decky Loader plugin for Steam Deck** that lets you control **[OnionHop](https://github.com/center2055/OnionHop)** (route your traffic through **Tor**) from **Gaming Mode**, without switching to Desktop Mode.
@@ -35,6 +35,8 @@ OnionHop itself is a separate, GPL‑3.0, cross‑platform app by its own author
 - **Volunteer as Snowflake proxy** (start/stop/status, capacity) — independent of your own connection.
 - **Ensure Tor dependencies** (`deps`: fetch/verify Tor, pluggable transports, sing‑box…).
 - **OnionHop program**: show/re‑detect `OnionHopV3.Cli`; set an explicit path; **Install / update OnionHop CLI** (official `OnionHopCLI-…linux-{x64,arm64}.tar.gz` into the plugin's data dir, then `deps`). **Зеркала загрузки:** GitHub API → `ghproxy.net` → `gh-proxy.com` → `ghfast.top` → `hub.gitmirror.com` → `github.moeyy.xyz`. Если прямой GitHub не отвечает/зависает, плагин перебирает зеркала с таймаутом; проверяет SHA‑256 из релиза, если он доступен. Если API недоступен, берётся тег со страницы `releases/latest` и URL ассета строится по шаблону.
+- **Plugin updates from GitHub releases**: *Check for updates* / *Install update* in the panel. Downloads `OnionDeck.zip` via the same mirrors, verifies its structure and version, compiles the new `main.py`, backs up the installed plugin, swaps files and restarts Decky Loader — all from Gaming Mode. A downloadable **update log** is viewable in the panel.
+- **No more raw “Python Error” toasts**: backend methods catch exceptions and return `{ok: false, code, error}`; the UI shows a readable (RU/EN) message and keeps a traceback in the plugin log. The **Diagnostics** toggle shows Python/OS version, plugin paths, CLI detection, permissions, last error and recent logs — useful for bug reports.
 - **Logs** view of OnionHop CLI output. A raw `run_cli_command` backend passthrough exists for anything not surfaced.
 - **`proxy-scope local` by default** so OnionHop doesn't fight SteamOS's own networking; point Steam/browser at `127.0.0.1:9050`, or use TUN mode.
 
@@ -90,6 +92,12 @@ python3 tests/test_manager.py      # hardware-free backend smoke tests (see test
 - **Manual:** put the plugin folder at `/home/deck/homebrew/plugins/OnionDeck/` containing `plugin.json`, `main.py`, `package.json`, `dist/index.js`, `py_modules/`, `LICENSE`, `README.md`. Restart Decky / reload plugins.
 - Then open **Gaming Mode → Quick Access (…) → Decky → OnionDeck**.
 
+### Updating later, from Gaming Mode
+
+Open **OnionDeck → Plugin updates → Check for updates**. If a newer GitHub release exists, press **Install update**: the plugin downloads the release ZIP (direct GitHub first, then the mirrors), rejects anything that is not a safe single-folder `OnionDeck` archive with a valid `plugin.json`/`main.py`/matching version, compiles the new backend, backs up the current installation under `<DECKY_PLUGIN_RUNTIME_DIR>/update/backup/`, replaces the plugin files and runs `systemctl --no-block restart plugin_loader.service`. The panel reloads automatically; settings and OnionHop data live outside the plugin folder and are preserved. The log is at `<DECKY_PLUGIN_RUNTIME_DIR>/update/update.log` (also shown in the UI). If the loader restart fails, reboot the Deck to finish.
+
+> The updater itself arrives **with v1.2.0**. If you are on v1.1.0 or older, install v1.2.0 once from the release ZIP; subsequent updates work in-plugin.
+
 ---
 
 ## How it works (honest design)
@@ -104,7 +112,7 @@ python3 tests/test_manager.py      # hardware-free backend smoke tests (see test
 4. **Clean shutdown**: `_unload` sends `disconnect`, SIGTERM (OnionHop stops Tor/sing‑box cleanly), then kills the process group. Same on plugin uninstall. Second SIGTERM to OnionHop forces exit (its own behavior).
 5. **Output parsing is best‑effort only**; probes are authoritative. OnionHop version/build differences degrade gracefully (fields become `null`, not fake values).
 
-Backend API (all async, callable from TS `callable<…>("name")`): `get_status`, `get_settings`, `update_settings`, `set_setting`, `get_onionhop_info`, `detect_cli`, `set_cli_path`, `connect`, `disconnect`, `restart`, `new_identity`, `set_exit_country`, `set_system_proxy`, `set_mode`, `set_engine`, `snowflake_start`, `snowflake_stop`, `snowflake_status`, `scan_bridges`, `update_bridges`, `ensure_deps`, `install_onionhop`, `test_tor_connection`, `get_logs`, `clear_logs`, `run_cli_command`, **`get_sudo_status` / `set_sudo_password` / `clear_sudo_password`**, **`set_bridge_source` / `get_bridges_info` / `update_vpn_russia_bridges` / `set_custom_bridges`**. Events: `oniondeck_status`, `oniondeck_log`.
+Backend API (all async, callable from TS `callable<…>("name")`): `get_status`, `get_settings`, `update_settings`, `set_setting`, `get_onionhop_info`, `detect_cli`, `set_cli_path`, `connect`, `disconnect`, `restart`, `new_identity`, `set_exit_country`, `set_system_proxy`, `set_mode`, `set_engine`, `snowflake_start`, `snowflake_stop`, `snowflake_status`, `scan_bridges`, `update_bridges`, `ensure_deps`, `install_onionhop`, `test_tor_connection`, `get_logs`, `clear_logs`, `run_cli_command`, **`get_sudo_status` / `set_sudo_password` / `clear_sudo_password`**, **`set_bridge_source` / `get_bridges_info` / `update_vpn_russia_bridges` / `set_custom_bridges`**, **`get_update_info` / `install_update` / `get_update_log` / `get_diagnostics`**. Every public method is wrapped: failures return `{ok: false, code, error, hint, method}` instead of raising to Decky. Events: `oniondeck_status`, `oniondeck_log`.
 
 ---
 
