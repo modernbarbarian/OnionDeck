@@ -10,6 +10,7 @@ server to verify cookie auth + GETINFO parsing + NEWNYM, and checks SOCKS5
 greeting/CONNECT framing. None of this requires a Steam Deck or Tor.
 """
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -150,6 +151,59 @@ def test_build_connect_args():
     print("✓ connect flags, bridge parsing and mirrors")
 
 
+def test_install_fallback_and_progress():
+    import io
+    import tarfile
+
+    payload = b"#!/bin/sh\necho fake\n"
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        info = tarfile.TarInfo("OnionHopV3.Cli")
+        info.size = len(payload)
+        info.mode = 0o755
+        tf.addfile(info, io.BytesIO(payload))
+    blob = buf.getvalue()
+    checksum = hashlib.sha256(blob).hexdigest().encode()
+
+    calls = []
+
+    def fake_fetch(urls, timeout=30.0, label="download", progress=None):
+        url = urls[0]
+        calls.append(url)
+        if url.endswith(".sha256.txt"):
+            return checksum, url
+        if progress:
+            progress(len(blob) // 2, len(blob))
+            progress(len(blob), len(blob))
+        return blob, url
+
+    original_fetch = main.fetch_bytes
+    original_resolve = main._resolve_latest_release
+    main.fetch_bytes = fake_fetch
+
+    def no_metadata():
+        raise RuntimeError("GitHub blocked")
+
+    main._resolve_latest_release = no_metadata
+    phases = []
+
+    def report(phase, received=0, total=None, message=""):
+        phases.append((phase, received, total))
+
+    try:
+        result = main._install_onionhop_blocking(tempfile.mkdtemp(), progress=report)
+    finally:
+        main.fetch_bytes = original_fetch
+        main._resolve_latest_release = original_resolve
+
+    assert result["ok"] and result["cli_path"], result
+    assert result.get("fallback_tag") == main.ONIONHOP_FALLBACK_TAG, result
+    assert "verify" in [p[0] for p in phases], phases
+    assert phases.count(("download", len(blob), len(blob))) == 1, phases
+    assert "extract" in [p[0] for p in phases] and "done" in [p[0] for p in phases], phases
+    print("✓ fallback release tag + install progress phases")
+
+
 def test_version_and_update_zip():
     assert main._version_key("v1.2.0") == (1, 2, 0)
     assert main._version_key("1.10.1-beta") == (1, 10, 1)
@@ -213,6 +267,7 @@ async def test_bridge_lists_and_sudo():
 
 async def main_async():
     test_build_connect_args()
+    test_install_fallback_and_progress()
     test_version_and_update_zip()
     await test_manager()
     await test_tor_control()

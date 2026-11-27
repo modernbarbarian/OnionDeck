@@ -126,6 +126,7 @@ const getUpdateInfo = callable("get_update_info");
 const installUpdate = callable("install_update");
 const getUpdateLog = callable("get_update_log");
 const getDiagnostics = callable("get_diagnostics");
+const getInstallProgress = callable("get_install_progress");
 const EMPTY_STATUS = {
     cli_found: false,
     cli_path: null,
@@ -300,6 +301,18 @@ const L = {
     errCliStartFailed: ["OnionHop CLI could not be started. Check the update log and diagnostics.", "Не удалось запустить OnionHop CLI. Проверьте лог обновления и диагностику."],
     errUpdateCheckFailed: ["Could not reach GitHub releases. Try again later.", "Не удалось связаться с GitHub releases. Повторите позже."],
     errUpdateFailed: ["Update failed. Check the update log.", "Обновление не удалось. Проверьте лог обновления."],
+    cliTagLabel: ["Release tag or .tar.gz URL (optional)", "Тег релиза или ссылка на .tar.gz (необязательно)"],
+    cliTagDesc: ["Leave empty to auto-detect. If GitHub is blocked, enter v3.12 or a direct asset URL.", "Оставьте пустым для автоопределения. Если GitHub недоступен, укажите v3.12 или прямую ссылку на архив."],
+    cliInstalling: ["Installing CLI…", "Установка CLI…"],
+    cliInstalled: ["OnionHop CLI installed", "OnionHop CLI установлен"],
+    phaseMetadata: ["Checking release…", "Проверка релиза…"],
+    phaseDownload: ["Downloading…", "Загрузка…"],
+    phaseVerify: ["Verifying…", "Проверка…"],
+    phaseExtract: ["Extracting…", "Распаковка…"],
+    phaseDeps: ["Installing Tor dependencies…", "Установка зависимостей Tor…"],
+    phaseDone: ["Done", "Готово"],
+    phaseError: ["Error", "Ошибка"],
+    phaseUpdate: ["Updating plugin…", "Обновление плагина…"],
 };
 // ---------------------------------------------------------------------------
 // Password modal (value never persisted)
@@ -363,6 +376,37 @@ function describeError(res, t) {
         return `${base} (${detail.slice(0, 300)})`;
     return detail || base || "unknown error";
 }
+const PHASE_KEYS = {
+    metadata: "phaseMetadata",
+    download: "phaseDownload",
+    verify: "phaseVerify",
+    extract: "phaseExtract",
+    deps: "phaseDeps",
+    done: "phaseDone",
+    error: "phaseError",
+    update: "phaseUpdate",
+};
+function progressLabel(p, t) {
+    if (!p)
+        return "";
+    const phase = String(p.phase || "idle");
+    const msg = String(p.message || "");
+    const base = msg || (PHASE_KEYS[phase] ? t(PHASE_KEYS[phase]) : "");
+    const total = Number(p.total || 0);
+    const received = Number(p.received || 0);
+    let extra = "";
+    if (total > 0 && received > 0) {
+        const pct = Math.max(0, Math.min(100, Math.round((received / total) * 100)));
+        extra = ` ${pct}% (${(received / 1048576).toFixed(1)}/${(total / 1048576).toFixed(1)} MB)`;
+    }
+    return `${base}${extra}`;
+}
+function ProgressBar({ progress }) {
+    const total = Number(progress?.total || 0);
+    const received = Number(progress?.received || 0);
+    const pct = total > 0 ? Math.max(2, Math.min(100, Math.round((received / total) * 100))) : 0;
+    return (SP_JSX.jsx("div", { style: { width: "100%", height: 4, background: "#333", borderRadius: 2, overflow: "hidden", marginTop: 3 }, children: SP_JSX.jsx("div", { style: { width: `${pct}%`, height: "100%", background: "#5fbf5f", transition: "width 0.2s" } }) }));
+}
 // ---------------------------------------------------------------------------
 // Content
 // ---------------------------------------------------------------------------
@@ -394,6 +438,9 @@ function Content() {
     const [showDiagnostics, setShowDiagnostics] = SP_REACT.useState(false);
     const [diagnostics, setDiagnostics] = SP_REACT.useState(null);
     const [backendError, setBackendError] = SP_REACT.useState("");
+    const [installProgress, setInstallProgress] = SP_REACT.useState(null);
+    const [cliInstallBusy, setCliInstallBusy] = SP_REACT.useState(false);
+    const [cliTagDraft, setCliTagDraft] = SP_REACT.useState("");
     const opts = SP_REACT.useMemo(() => ({
         languages: makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]]),
         engines: makeOpts(lang, [
@@ -515,6 +562,17 @@ function Content() {
         const l = addEventListener("oniondeck_status", listener);
         return () => removeEventListener("oniondeck_status", l);
     }, []);
+    SP_REACT.useEffect(() => {
+        const listener = (p) => setInstallProgress(p);
+        const l = addEventListener("oniondeck_install_progress", listener);
+        return () => removeEventListener("oniondeck_install_progress", l);
+    }, []);
+    // Pick up progress if the panel was opened mid-install.
+    SP_REACT.useEffect(() => {
+        getInstallProgress()
+            .then((p) => setInstallProgress(p))
+            .catch(() => { });
+    }, []);
     // ---- settings ----
     const patch = SP_REACT.useCallback(async (key, value) => {
         try {
@@ -576,6 +634,41 @@ function Content() {
         }
         catch {
             /* noop */
+        }
+    };
+    const doInstallCli = async () => {
+        if (cliInstallBusy)
+            return;
+        setCliInstallBusy(true);
+        setBackendError("");
+        setInstallProgress({ phase: "metadata", message: "", received: 0, total: null });
+        try {
+            const raw = cliTagDraft.trim();
+            const isUrl = /^https?:\/\//i.test(raw);
+            const res = await installOnionhop(isUrl ? "" : raw, isUrl ? raw : "");
+            if (res && res.ok === false) {
+                toast(t("errorTitle"), describeError(res, t));
+                const p = await getInstallProgress().catch(() => null);
+                if (p)
+                    setInstallProgress(p);
+            }
+            else {
+                toast("OnionDeck", `${t("cliInstalled")}${res?.version ? ` ${String(res.version)}` : ""}`);
+                if (res?.fallback_tag) {
+                    toast(t("errorTitle"), `Metadata unavailable; used fallback tag ${String(res.fallback_tag)}`);
+                }
+            }
+            await loadInfo();
+            await loadBridgesInfo();
+        }
+        catch (e) {
+            const msg = String(e?.message ?? e);
+            setBackendError(msg);
+            toast(t("errorTitle"), msg);
+        }
+        finally {
+            setCliInstallBusy(false);
+            refresh();
         }
     };
     const confirmUpdate = () => new Promise((resolve) => {
@@ -688,7 +781,7 @@ function Content() {
                                 await setCliPath(cliPathDraft.trim());
                                 await loadInfo();
                                 toast("OnionDeck", t("pathSet"));
-                            }, children: t("saveDetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("detect", async () => { const r = await detectCli(); await loadInfo(); return r; }), children: t("redetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("install", installOnionhop, t("installAttempt")).then(loadInfo), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaDownload, {}), " ", t("installCli")] }) }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("updatesTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.8, lineHeight: 1.5 }, children: [SP_JSX.jsxs("div", { children: [t("currentVersion"), ": ", info.plugin_version ?? String(updateInfo?.current_version ?? "?")] }), updateInfo?.update_available ? (SP_JSX.jsxs("div", { style: { color: "#9fd39f" }, children: [t("updateAvailable"), ": ", String(updateInfo.latest_version ?? "")] })) : updateInfo?.ok ? (SP_JSX.jsx("div", { children: t("upToDate") })) : null, updateMessage ? SP_JSX.jsx("div", { style: { color: "#9fd39f" }, children: updateMessage }) : null] }) }), updateInfo?.update_available ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [updateInfo.notes ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 120, overflow: "auto", whiteSpace: "pre-wrap", opacity: 0.75 }, children: String(updateInfo.notes).slice(0, 1200) }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: updateBusy || !!busy, onClick: doInstallUpdate, children: updateBusy ? t("installingUpdate") : `${t("installUpdate")} ${String(updateInfo.latest_version ?? "")}` }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: updateBusy, onClick: checkUpdates, children: updateBusy && !updateInfo?.update_available ? t("checkingUpdates") : t("checkUpdates") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("showUpdateLog"), checked: showUpdateLog, onChange: (v) => { setShowUpdateLog(v); if (v)
+                            }, children: t("saveDetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("detect", async () => { const r = await detectCli(); await loadInfo(); return r; }), children: t("redetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("cliTagLabel"), description: t("cliTagDesc"), children: SP_JSX.jsx(DFL.TextField, { value: cliTagDraft, onChange: (e) => setCliTagDraft(e.target.value) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: cliInstallBusy || !!busy, onClick: doInstallCli, children: SP_JSX.jsxs("div", { style: { display: "flex", flexDirection: "column", alignItems: "center", gap: 4, width: "100%" }, children: [SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [cliInstallBusy ? SP_JSX.jsx(DFL.Spinner, { width: 16, height: 16 }) : SP_JSX.jsx(FaDownload, {}), SP_JSX.jsx("span", { children: cliInstallBusy ? t("cliInstalling") : t("installCli") })] }), cliInstallBusy && installProgress ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx("div", { style: { fontSize: 11, opacity: 0.85, textAlign: "center" }, children: progressLabel(installProgress, t) }), SP_JSX.jsx(ProgressBar, { progress: installProgress })] })) : null] }) }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("updatesTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.8, lineHeight: 1.5 }, children: [SP_JSX.jsxs("div", { children: [t("currentVersion"), ": ", info.plugin_version ?? String(updateInfo?.current_version ?? "?")] }), updateInfo?.update_available ? (SP_JSX.jsxs("div", { style: { color: "#9fd39f" }, children: [t("updateAvailable"), ": ", String(updateInfo.latest_version ?? "")] })) : updateInfo?.ok ? (SP_JSX.jsx("div", { children: t("upToDate") })) : null, updateMessage ? SP_JSX.jsx("div", { style: { color: "#9fd39f" }, children: updateMessage }) : null] }) }), updateInfo?.update_available ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [updateInfo.notes ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 120, overflow: "auto", whiteSpace: "pre-wrap", opacity: 0.75 }, children: String(updateInfo.notes).slice(0, 1200) }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: updateBusy || !!busy, onClick: doInstallUpdate, children: SP_JSX.jsxs("div", { style: { display: "flex", flexDirection: "column", alignItems: "center", gap: 4, width: "100%" }, children: [SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [updateBusy ? SP_JSX.jsx(DFL.Spinner, { width: 16, height: 16 }) : SP_JSX.jsx(FaDownload, {}), SP_JSX.jsx("span", { children: updateBusy ? t("installingUpdate") : `${t("installUpdate")} ${String(updateInfo.latest_version ?? "")}` })] }), updateBusy && installProgress && installProgress.phase !== "idle" ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx("div", { style: { fontSize: 11, opacity: 0.85, textAlign: "center" }, children: progressLabel(installProgress, t) }), SP_JSX.jsx(ProgressBar, { progress: installProgress })] })) : null] }) }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: updateBusy, onClick: checkUpdates, children: updateBusy && !updateInfo?.update_available ? t("checkingUpdates") : t("checkUpdates") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("showUpdateLog"), checked: showUpdateLog, onChange: (v) => { setShowUpdateLog(v); if (v)
                                 loadUpdateLog(); } }) }), showUpdateLog ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: updateLogText || t("noOutput") }) })) : null] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("logsTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("showLog"), checked: showLogs, onChange: (v) => { setShowLogs(v); if (v)
                                 loadLogs(); } }) }), showLogs ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: loadLogs, children: t("refreshLog") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: logs.join("\n") || t("noOutput") }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("diagnostics"), checked: showDiagnostics, onChange: (v) => { setShowDiagnostics(v); if (v)
                                 loadDiagnostics(); } }) }), showDiagnostics ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: diagnostics ? JSON.stringify(diagnostics, null, 2) : "…" }) })) : null] })] }));

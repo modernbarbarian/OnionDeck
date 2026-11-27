@@ -41,7 +41,7 @@ const snowflakeStatus = callable<[], AnyObj>("snowflake_status");
 const scanBridges = callable<[bridgeType: string, count?: number], AnyObj>("scan_bridges");
 const updateBridges = callable<[], AnyObj>("update_bridges");
 const ensureDeps = callable<[], AnyObj>("ensure_deps");
-const installOnionhop = callable<[], AnyObj>("install_onionhop");
+const installOnionhop = callable<[tag?: string, assetUrl?: string], AnyObj>("install_onionhop");
 const testTorConnection = callable<[], AnyObj>("test_tor_connection");
 const getLogs = callable<[limit?: number], string[]>("get_logs");
 const getSudoStatus = callable<[], AnyObj>("get_sudo_status");
@@ -54,6 +54,7 @@ const getUpdateInfo = callable<[], AnyObj>("get_update_info");
 const installUpdate = callable<[], AnyObj>("install_update");
 const getUpdateLog = callable<[], AnyObj>("get_update_log");
 const getDiagnostics = callable<[], AnyObj>("get_diagnostics");
+const getInstallProgress = callable<[], AnyObj>("get_install_progress");
 
 // ---------------------------------------------------------------------------
 // Status shape
@@ -263,6 +264,18 @@ const L: Record<string, [string, string]> = {
   errCliStartFailed: ["OnionHop CLI could not be started. Check the update log and diagnostics.", "Не удалось запустить OnionHop CLI. Проверьте лог обновления и диагностику."],
   errUpdateCheckFailed: ["Could not reach GitHub releases. Try again later.", "Не удалось связаться с GitHub releases. Повторите позже."],
   errUpdateFailed: ["Update failed. Check the update log.", "Обновление не удалось. Проверьте лог обновления."],
+  cliTagLabel: ["Release tag or .tar.gz URL (optional)", "Тег релиза или ссылка на .tar.gz (необязательно)"],
+  cliTagDesc: ["Leave empty to auto-detect. If GitHub is blocked, enter v3.12 or a direct asset URL.", "Оставьте пустым для автоопределения. Если GitHub недоступен, укажите v3.12 или прямую ссылку на архив."],
+  cliInstalling: ["Installing CLI…", "Установка CLI…"],
+  cliInstalled: ["OnionHop CLI installed", "OnionHop CLI установлен"],
+  phaseMetadata: ["Checking release…", "Проверка релиза…"],
+  phaseDownload: ["Downloading…", "Загрузка…"],
+  phaseVerify: ["Verifying…", "Проверка…"],
+  phaseExtract: ["Extracting…", "Распаковка…"],
+  phaseDeps: ["Installing Tor dependencies…", "Установка зависимостей Tor…"],
+  phaseDone: ["Done", "Готово"],
+  phaseError: ["Error", "Ошибка"],
+  phaseUpdate: ["Updating plugin…", "Обновление плагина…"],
 };
 
 // ---------------------------------------------------------------------------
@@ -353,6 +366,43 @@ function describeError(res: any, t: (key: string) => string): string {
   return detail || base || "unknown error";
 }
 
+const PHASE_KEYS: Record<string, string> = {
+  metadata: "phaseMetadata",
+  download: "phaseDownload",
+  verify: "phaseVerify",
+  extract: "phaseExtract",
+  deps: "phaseDeps",
+  done: "phaseDone",
+  error: "phaseError",
+  update: "phaseUpdate",
+};
+
+function progressLabel(p: AnyObj | null, t: (key: string) => string): string {
+  if (!p) return "";
+  const phase = String(p.phase || "idle");
+  const msg = String(p.message || "");
+  const base = msg || (PHASE_KEYS[phase] ? t(PHASE_KEYS[phase]) : "");
+  const total = Number(p.total || 0);
+  const received = Number(p.received || 0);
+  let extra = "";
+  if (total > 0 && received > 0) {
+    const pct = Math.max(0, Math.min(100, Math.round((received / total) * 100)));
+    extra = ` ${pct}% (${(received / 1048576).toFixed(1)}/${(total / 1048576).toFixed(1)} MB)`;
+  }
+  return `${base}${extra}`;
+}
+
+function ProgressBar({ progress }: { progress: AnyObj | null }) {
+  const total = Number(progress?.total || 0);
+  const received = Number(progress?.received || 0);
+  const pct = total > 0 ? Math.max(2, Math.min(100, Math.round((received / total) * 100))) : 0;
+  return (
+    <div style={{ width: "100%", height: 4, background: "#333", borderRadius: 2, overflow: "hidden", marginTop: 3 }}>
+      <div style={{ width: `${pct}%`, height: "100%", background: "#5fbf5f", transition: "width 0.2s" }} />
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Content
 // ---------------------------------------------------------------------------
@@ -386,6 +436,9 @@ function Content() {
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [diagnostics, setDiagnostics] = useState<AnyObj | null>(null);
   const [backendError, setBackendError] = useState("");
+  const [installProgress, setInstallProgress] = useState<AnyObj | null>(null);
+  const [cliInstallBusy, setCliInstallBusy] = useState(false);
+  const [cliTagDraft, setCliTagDraft] = useState("");
 
   const opts = useMemo(
     () => ({
@@ -512,6 +565,19 @@ function Content() {
     return () => removeEventListener("oniondeck_status", l);
   }, []);
 
+  useEffect(() => {
+    const listener = (p: AnyObj) => setInstallProgress(p);
+    const l = addEventListener<[AnyObj]>("oniondeck_install_progress", listener);
+    return () => removeEventListener("oniondeck_install_progress", l);
+  }, []);
+
+  // Pick up progress if the panel was opened mid-install.
+  useEffect(() => {
+    getInstallProgress()
+      .then((p) => setInstallProgress(p))
+      .catch(() => { /* noop */ });
+  }, []);
+
   // ---- settings ----
   const patch = useCallback(async (key: string, value: any) => {
     try {
@@ -574,6 +640,37 @@ function Content() {
       setLogs(await getLogs(120));
     } catch {
       /* noop */
+    }
+  };
+
+  const doInstallCli = async () => {
+    if (cliInstallBusy) return;
+    setCliInstallBusy(true);
+    setBackendError("");
+    setInstallProgress({ phase: "metadata", message: "", received: 0, total: null });
+    try {
+      const raw = cliTagDraft.trim();
+      const isUrl = /^https?:\/\//i.test(raw);
+      const res = await installOnionhop(isUrl ? "" : raw, isUrl ? raw : "");
+      if (res && res.ok === false) {
+        toast(t("errorTitle"), describeError(res, t));
+        const p = await getInstallProgress().catch(() => null);
+        if (p) setInstallProgress(p);
+      } else {
+        toast("OnionDeck", `${t("cliInstalled")}${res?.version ? ` ${String(res.version)}` : ""}`);
+        if (res?.fallback_tag) {
+          toast(t("errorTitle"), `Metadata unavailable; used fallback tag ${String(res.fallback_tag)}`);
+        }
+      }
+      await loadInfo();
+      await loadBridgesInfo();
+    } catch (e: any) {
+      const msg = String(e?.message ?? e);
+      setBackendError(msg);
+      toast(t("errorTitle"), msg);
+    } finally {
+      setCliInstallBusy(false);
+      refresh();
     }
   };
 
@@ -919,8 +1016,26 @@ function Content() {
           <ButtonItem layout="below" disabled={!!busy} onClick={() => run("detect", async () => { const r = await detectCli(); await loadInfo(); return r; })}>{t("redetect")}</ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("install", installOnionhop, t("installAttempt")).then(loadInfo)}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }}><FaDownload /> {t("installCli")}</div>
+          <Field label={t("cliTagLabel")} description={t("cliTagDesc")}>
+            <TextField value={cliTagDraft} onChange={(e) => setCliTagDraft(e.target.value)} />
+          </Field>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={cliInstallBusy || !!busy} onClick={doInstallCli}>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, width: "100%" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }}>
+                {cliInstallBusy ? <Spinner width={16} height={16} /> : <FaDownload />}
+                <span>{cliInstallBusy ? t("cliInstalling") : t("installCli")}</span>
+              </div>
+              {cliInstallBusy && installProgress ? (
+                <>
+                  <div style={{ fontSize: 11, opacity: 0.85, textAlign: "center" }}>
+                    {progressLabel(installProgress, t)}
+                  </div>
+                  <ProgressBar progress={installProgress} />
+                </>
+              ) : null}
+            </div>
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
@@ -951,7 +1066,20 @@ function Content() {
             ) : null}
             <PanelSectionRow>
               <ButtonItem layout="below" disabled={updateBusy || !!busy} onClick={doInstallUpdate}>
-                {updateBusy ? t("installingUpdate") : `${t("installUpdate")} ${String(updateInfo.latest_version ?? "")}`}
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, width: "100%" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }}>
+                    {updateBusy ? <Spinner width={16} height={16} /> : <FaDownload />}
+                    <span>{updateBusy ? t("installingUpdate") : `${t("installUpdate")} ${String(updateInfo.latest_version ?? "")}`}</span>
+                  </div>
+                  {updateBusy && installProgress && installProgress.phase !== "idle" ? (
+                    <>
+                      <div style={{ fontSize: 11, opacity: 0.85, textAlign: "center" }}>
+                        {progressLabel(installProgress, t)}
+                      </div>
+                      <ProgressBar progress={installProgress} />
+                    </>
+                  ) : null}
+                </div>
               </ButtonItem>
             </PanelSectionRow>
           </>
