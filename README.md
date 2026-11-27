@@ -1,5 +1,9 @@
 # OnionDeck
 
+**Репозиторий:** https://github.com/modernbarbarian/OnionDeck ·
+**Готовый архив для установки:** https://github.com/modernbarbarian/OnionDeck/releases/download/v1.0.0/OnionDeck.zip
+(или https://github.com/modernbarbarian/OnionDeck/releases/latest)
+
 **Decky Loader plugin for Steam Deck** that lets you control **[OnionHop](https://github.com/center2055/OnionHop)** (route your traffic through **Tor**) from **Gaming Mode**, without switching to Desktop Mode.
 
 OnionHop itself is a separate, GPL‑3.0, cross‑platform app by its own authors. OnionDeck does **not** bundle or reimplement Tor — it launches OnionHop's **headless CLI** (`OnionHopV3.Cli`, part of OnionHop V3) as a child process, sends it commands, and *independently verifies* what's really happening (SOCKS5 handshake, Tor control‑port bootstrap, traffic counters). Nothing is hidden.
