@@ -20,6 +20,7 @@ launches and talks to it.  See README.
 
 from __future__ import annotations
 
+import aiohttp
 import asyncio
 import base64
 import collections
@@ -39,7 +40,6 @@ import tarfile
 import tempfile
 import time
 import traceback
-import urllib.request
 import zipfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -224,6 +224,14 @@ def _log(msg: str) -> None:
         print(msg, file=sys.stderr)
 
 
+def _log_error(msg: str) -> None:
+    """Always log failures with Decky's error level (C2)."""
+    try:
+        decky.logger.error(msg)
+    except Exception:
+        print(msg, file=sys.stderr)
+
+
 def _safe(settings: Dict[str, Any], key: str, default: Any) -> Any:
     value = settings.get(key, default)
     return default if value is None else value
@@ -272,8 +280,8 @@ def _safe_call(func):
                     "time": time.time(),
                     "traceback": tb[-4000:],
                 }
-            except Exception:
-                pass
+            except Exception as e:
+                _log_error(f"{func.__name__}: could not store last_error: {e}")
             return {"ok": False, "code": code, "error": message, "hint": hint, "method": func.__name__}
 
     return wrapper
@@ -283,10 +291,18 @@ def _safe_call(func):
 # Downloads (with mirrors) and bridge lists
 # ---------------------------------------------------------------------------
 
+# GitHub rejects requests without a User-Agent (403).  Sent on *every* request,
+# including mirrors, API calls and release downloads.
+USER_AGENT = "Decky-OnionHop/1.2.2 (+OnionDeck)"
 _HTTP_HEADERS = {
-    "User-Agent": PLUGIN_NAME,
+    "User-Agent": USER_AGENT,
     "Accept": "*/*",
 }
+_API_HEADERS = {**_HTTP_HEADERS, "Accept": "application/vnd.github+json"}
+
+# B4: don't hit api.github.com more than needed (60 req/hour unauthenticated).
+UPDATE_CACHE_TTL = 6 * 60 * 60
+UPDATE_CACHE_STALE_TTL = 7 * 24 * 60 * 60
 
 _BRIDGE_PREFIXES = (
     "obfs4 ", "snowflake ", "webtunnel ", "conjure ", "meek-azure ",
@@ -316,43 +332,175 @@ def mirror_urls(url: str) -> List[str]:
     return [prefix + url if prefix else url for prefix in DOWNLOAD_MIRRORS]
 
 
-def fetch_bytes(
+def _host_of(url: str) -> str:
+    try:
+        return url.split("/")[2]
+    except Exception:
+        return url or "?"
+
+
+def _safe_url(url: Any) -> str:
+    """Drop signed/expiring query parameters before writing a URL to logs."""
+    return str(url or "").split("?", 1)[0]
+
+
+def _session_timeout(timeout: float) -> aiohttp.ClientTimeout:
+    return aiohttp.ClientTimeout(total=timeout, connect=min(15.0, timeout), sock_read=timeout)
+
+
+async def fetch_bytes_async(
     urls: List[str],
     timeout: float = 30.0,
     label: str = "download",
     progress: Optional[Callable[[int, Optional[int]], None]] = None,
+    expected_size: Optional[int] = None,
 ) -> Tuple[bytes, str]:
-    """Try every URL/mirror in order; first successful response wins."""
+    """
+    Async, redirect-following binary download with full response validation.
+
+    A single ClientSession is created per call and always closed by `async with`
+    (A4).  GitHub's 302 -> objects.githubusercontent.com is followed explicitly
+    with allow_redirects=True (A1).  Nothing blocks the Decky event loop (C1).
+    """
     errors: List[str] = []
-    for url in urls:
-        try:
-            req = urllib.request.Request(url, headers=_HTTP_HEADERS)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                try:
-                    total = int(resp.headers.get("Content-Length") or 0) or None
-                except Exception:
-                    total = None
-                chunks: List[bytes] = []
-                received = 0
-                while True:
-                    chunk = resp.read(64 * 1024)
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    received += len(chunk)
-                    if progress is not None:
-                        try:
-                            progress(received, total)
-                        except Exception:
-                            pass
-                data = b"".join(chunks)
-            if not data:
-                raise RuntimeError("empty response")
-            _log(f"{label}: ok via {url} ({len(data)} bytes)")
-            return data, url
-        except Exception as e:
-            errors.append(f"{url.split('/')[2] if '://' in url else url}: {type(e).__name__}")
-            _log(f"{label}: failed via {url}: {e}")
+    async with aiohttp.ClientSession(headers=_HTTP_HEADERS, timeout=_session_timeout(timeout)) as session:
+        for url in urls:
+            host = _host_of(url)
+            _log(f"{label}: GET {url}")
+            try:
+                async with session.get(url, allow_redirects=True) as resp:
+                    ctype = str(resp.headers.get("Content-Type") or "")
+                    clen_raw = resp.headers.get("Content-Length") or ""
+                    try:
+                        clen = int(clen_raw)
+                    except Exception:
+                        clen = 0
+                    _log(
+                        f"{label}: {host} status={resp.status} content-type={ctype or 'unset'} "
+                        f"content-length={clen or 'unset'}"
+                    )
+                    if resp.status != 200:
+                        snippet = (await resp.content.read(512)).decode("utf-8", errors="replace")
+                        _log_error(
+                            f"{label}: {host} HTTP {resp.status}; url={url}; "
+                            f"body={snippet.replace(chr(10), ' ')[:200]!r}"
+                        )
+                        errors.append(f"{host}:HTTP {resp.status}")
+                        continue
+                    if "text/html" in ctype.lower():
+                        snippet = (await resp.content.read(512)).decode("utf-8", errors="replace")
+                        _log_error(
+                            f"{label}: {host} returned HTML instead of a file; url={url}; "
+                            f"body={snippet.replace(chr(10), ' ')[:200]!r}"
+                        )
+                        errors.append(f"{host}:HTML")
+                        continue
+                    # A mirror must not silently serve a truncated/different file.
+                    if expected_size and clen and clen != expected_size:
+                        _log_error(
+                            f"{label}: {host} size mismatch: header={clen}, expected={expected_size}, url={url}"
+                        )
+                        errors.append(f"{host}:size {clen}!={expected_size}")
+                        continue
+
+                    total = clen or None
+                    chunks: List[bytes] = []
+                    received = 0
+                    async for chunk in resp.content.iter_chunked(64 * 1024):
+                        if not chunk:
+                            continue
+                        chunks.append(chunk)
+                        received += len(chunk)
+                        if progress is not None:
+                            try:
+                                progress(received, total)
+                            except Exception as e:
+                                _log_error(f"{label}: progress callback failed: {e}")
+                    data = b"".join(chunks)
+                    if not data:
+                        _log_error(f"{label}: {host} empty body; url={url}")
+                        errors.append(f"{host}:empty")
+                        continue
+                    if expected_size and len(data) != expected_size:
+                        _log_error(
+                            f"{label}: {host} size mismatch after download: got={len(data)}, "
+                            f"expected={expected_size}, url={url}"
+                        )
+                        errors.append(f"{host}:size {len(data)}!={expected_size}")
+                        continue
+                    final = str(resp.url)
+                    _log(f"{label}: OK via {_safe_url(url)} -> {_safe_url(final)}; status=200; bytes={len(data)}")
+                    return data, final
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as e:
+                _log_error(f"{label}: {host} request failed: {type(e).__name__}: {e}; url={url}")
+                errors.append(f"{host}:{type(e).__name__}")
+    raise RuntimeError(f"{label}: all sources failed ({', '.join(errors)})")
+
+
+async def fetch_json_async(
+    urls: List[str], timeout: float = 20.0, label: str = "metadata"
+) -> Tuple[Dict[str, Any], str]:
+    """Async GitHub API JSON request with User-Agent and 403/rate-limit logging."""
+    errors: List[str] = []
+    async with aiohttp.ClientSession(headers=_API_HEADERS, timeout=_session_timeout(timeout)) as session:
+        for url in urls:
+            host = _host_of(url)
+            _log(f"{label}: GET {url}")
+            try:
+                async with session.get(url, allow_redirects=True) as resp:
+                    ctype = str(resp.headers.get("Content-Type") or "")
+                    _log(f"{label}: {host} status={resp.status} content-type={ctype or 'unset'}")
+                    if resp.status != 200:
+                        snippet = (await resp.content.read(512)).decode("utf-8", errors="replace")
+                        _log_error(
+                            f"{label}: {host} HTTP {resp.status}; url={url}; "
+                            f"body={snippet.replace(chr(10), ' ')[:200]!r}"
+                        )
+                        errors.append(f"{host}:HTTP {resp.status}")
+                        continue
+                    if "text/html" in ctype.lower():
+                        _log_error(f"{label}: {host} returned HTML instead of JSON; url={url}")
+                        errors.append(f"{host}:HTML")
+                        continue
+                    text = await resp.text()
+                    data = json.loads(text)
+                    if not isinstance(data, dict):
+                        raise ValueError("JSON response is not an object")
+                    _log(f"{label}: OK via {_safe_url(url)} -> {_safe_url(resp.url)}; bytes={len(text)}")
+                    return data, str(resp.url)
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as e:
+                _log_error(f"{label}: {host} request failed: {type(e).__name__}: {e}; url={url}")
+                errors.append(f"{host}:{type(e).__name__}")
+    raise RuntimeError(f"{label}: all sources failed ({', '.join(errors)})")
+
+
+async def fetch_text_async(
+    urls: List[str], timeout: float = 20.0, label: str = "page", max_bytes: int = 512 * 1024
+) -> Tuple[str, str]:
+    """Async GET used only for the releases/latest tag fallback (HTML allowed)."""
+    errors: List[str] = []
+    async with aiohttp.ClientSession(headers=_HTTP_HEADERS, timeout=_session_timeout(timeout)) as session:
+        for url in urls:
+            host = _host_of(url)
+            _log(f"{label}: GET {url}")
+            try:
+                async with session.get(url, allow_redirects=True) as resp:
+                    ctype = str(resp.headers.get("Content-Type") or "")
+                    _log(f"{label}: {host} status={resp.status} content-type={ctype or 'unset'}")
+                    if resp.status != 200:
+                        snippet = (await resp.content.read(256)).decode("utf-8", errors="replace")
+                        _log_error(
+                            f"{label}: {host} HTTP {resp.status}; url={url}; "
+                            f"body={snippet.replace(chr(10), ' ')[:200]!r}"
+                        )
+                        errors.append(f"{host}:HTTP {resp.status}")
+                        continue
+                    body = (await resp.content.read(max_bytes)).decode("utf-8", errors="replace")
+                    _log(f"{label}: OK via {_safe_url(url)} -> {_safe_url(resp.url)}; bytes={len(body)}")
+                    return body, str(resp.url)
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as e:
+                _log_error(f"{label}: {host} request failed: {type(e).__name__}: {e}; url={url}")
+                errors.append(f"{host}:{type(e).__name__}")
     raise RuntimeError(f"{label}: all sources failed ({', '.join(errors)})")
 
 
@@ -561,8 +709,8 @@ class OnionHopManager:
                 for name in CLI_BINARY_NAMES:
                     if name in files:
                         candidates.append(os.path.join(root, name))
-        except Exception:
-            pass
+        except Exception as e:
+            _log_error(f"CLI discovery: plugin dir scan failed: {e}")
         for cand in candidates:
             try:
                 if os.path.isfile(cand) and os.access(cand, os.X_OK):
@@ -593,8 +741,8 @@ class OnionHopManager:
                 v = getattr(decky, attr)
                 if v:
                     return v
-            except Exception:
-                pass
+            except Exception as e:
+                _log_error(f"could not read {attr}: {e}")
         return os.path.expanduser("~")
 
     # ---- OnionHop private instance dirs ----------------------------------
@@ -687,8 +835,8 @@ class OnionHopManager:
             return
         try:
             await self._run_cli_command("disconnect", timeout=15.0)
-        except Exception:
-            pass
+        except Exception as e:
+            _log_error(f"CLI shutdown: disconnect command failed: {e}")
         try:
             if proc.returncode is None:
                 proc.terminate()      # SIGTERM; OnionHop disconnects Tor cleanly
@@ -702,8 +850,8 @@ class OnionHopManager:
         # kill any leftover grandchildren (tor / sing-box) in our process group
         try:
             os.killpg(proc.pid, signal.SIGTERM)
-        except Exception:
-            pass
+        except Exception as e:
+            _log_error(f"CLI shutdown: killpg failed: {e}")
         self.proc = None
         self.cli_connected = False
 
@@ -750,8 +898,8 @@ class OnionHopManager:
                             self.exit_ip = ip
                         if isinstance(data.get("socks"), int):
                             self.socks_port = data["socks"]
-            except Exception:
-                pass
+            except Exception as e:
+                _log_error(f"CLI output: invalid JSON line: {e}")
 
         m = re.search(r"System proxy\s*:?\s*(ON|off)", clean, re.IGNORECASE)
         if m:
@@ -846,8 +994,8 @@ class OnionHopManager:
             writer.close()
             try:
                 await writer.wait_closed()
-            except Exception:
-                pass
+            except Exception as e:
+                _log_error(f"writer.close failed: {e}")
             return True
         except Exception:
             return False
@@ -865,8 +1013,8 @@ class OnionHopManager:
                 writer.close()
                 try:
                     await writer.wait_closed()
-                except Exception:
-                    pass
+                except Exception as e:
+                    _log_error(f"writer.close failed: {e}")
         except Exception:
             return False
 
@@ -901,8 +1049,8 @@ class OnionHopManager:
                 writer.close()
                 try:
                     await writer.wait_closed()
-                except Exception:
-                    pass
+                except Exception as e:
+                    _log_error(f"writer.close failed: {e}")
         except Exception:
             return False
 
@@ -939,8 +1087,8 @@ class OnionHopManager:
             writer.close()
             try:
                 await writer.wait_closed()
-            except Exception:
-                pass
+            except Exception as e:
+                _log_error(f"writer.close failed: {e}")
 
     def _read_control_port(self, path: str) -> Optional[Tuple[str, int]]:
         try:
@@ -1128,8 +1276,8 @@ class OnionHopManager:
             for line in list(self.output)[before:]:
                 if "OnionHop CLI" in line:
                     return line.strip()
-        except Exception:
-            pass
+        except Exception as e:
+            _log_error(f"CLI version probe failed: {e}")
         return None
 
     async def install_onionhop(
@@ -1139,9 +1287,7 @@ class OnionHopManager:
         progress: Optional[Callable[[str, int, Optional[int], str], None]] = None,
     ) -> Dict[str, Any]:
         """Download the official OnionHopCLI linux package from GitHub releases."""
-        return await asyncio.to_thread(
-            _install_onionhop_blocking, self.runtime_dir(), tag, asset_url, progress
-        )
+        return await _install_onionhop_async(self.runtime_dir(), tag, asset_url, progress)
 
 
 # ---------------------------------------------------------------------------
@@ -1158,72 +1304,116 @@ def _detect_arch() -> str:
     return m or "x64"
 
 
-def _resolve_latest_release() -> Dict[str, Any]:
-    """Query GitHub API, falling back to mirrors and then to the releases page."""
+async def _resolve_latest_release_async() -> Dict[str, Any]:
+    """Async GitHub API lookup, then releases-page/tag fallback through mirrors."""
     errors: List[str] = []
-    for url in mirror_urls(ONIONHOP_GITHUB_LATEST):
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": PLUGIN_NAME, "Accept": "application/vnd.github+json"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            if isinstance(data, dict) and data.get("tag_name"):
-                _log(f"release metadata via {url}")
-                return data
-        except Exception as e:
-            errors.append(f"{url.split('/')[2]}: {type(e).__name__}")
+    try:
+        data, used = await fetch_json_async(
+            mirror_urls(ONIONHOP_GITHUB_LATEST), 20.0, "OnionHop release API"
+        )
+        if data.get("tag_name"):
+            _log(f"OnionHop release metadata via {used}: tag={data['tag_name']}")
+            return data
+    except Exception as e:
+        _log_error(f"OnionHop release API failed: {type(e).__name__}: {e}")
+        errors.append(f"api:{e}")
+
     for url in mirror_urls(ONIONHOP_RELEASES_LATEST):
         try:
-            req = urllib.request.Request(url, headers=_HTTP_HEADERS, method="HEAD")
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                final_url = resp.geturl()
-            m = re.search(r"/releases/tag/([^/?#]+)", final_url)
-            if m:
-                _log(f"release tag via {url}")
-                return {"tag_name": m.group(1), "assets": []}
+            body, final = await fetch_text_async(
+                [url], 20.0, "OnionHop releases page", 512 * 1024
+            )
+            match = re.search(r"/releases/tag/([^/?#\"'<> ]+)", final)
+            if not match:
+                match = re.search(r"/releases/tag/([^/?#\"'<> ]+)", body)
+            if match:
+                tag = match.group(1)
+                _log(f"OnionHop release tag via {url}: {tag}")
+                return {"tag_name": tag, "assets": []}
         except Exception as e:
-            errors.append(f"{url.split('/')[2]}: {type(e).__name__}")
+            _log_error(f"OnionHop release page failed via {url}: {type(e).__name__}: {e}")
+            errors.append(f"{_host_of(url)}:{e}")
     raise RuntimeError("не удалось получить информацию о релизе (" + ", ".join(errors) + ")")
 
 
-def _install_onionhop_blocking(
+def _finalize_onionhop_cli(data: bytes, target_dir: str, asset_name: str, arch: str) -> str:
+    """Blocking unpack + chmod, called via asyncio.to_thread (never on the loop)."""
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except Exception as e:
+        _log_error(f"CLI install: cannot create target dir {target_dir}: {e}")
+        raise
+    with tempfile.TemporaryDirectory() as td:
+        archive = os.path.join(td, "onionhop-cli.tar.gz")
+        with open(archive, "wb") as f:
+            f.write(data)
+        with tarfile.open(archive, "r:gz") as tf:
+            tf.extractall(target_dir)
+
+    cli = ""
+    for root, _dirs, files in os.walk(target_dir):
+        for name in CLI_BINARY_NAMES:
+            if name in files:
+                cli = os.path.join(root, name)
+                break
+        if cli:
+            break
+    if not cli:
+        raise RuntimeError(f"В архиве {asset_name} не найден OnionHopV3.Cli для linux-{arch}")
+    try:
+        os.chmod(cli, 0o755)
+        for root, _dirs, files in os.walk(os.path.dirname(cli)):
+            for name in files:
+                path = os.path.join(root, name)
+                if os.access(path, os.R_OK) and not os.access(path, os.X_OK):
+                    os.chmod(path, 0o755)
+    except Exception as e:
+        _log_error(f"CLI install: chmod failed for {cli}: {e}")
+    _log(f"CLI install: extracted {asset_name} ({len(data)} bytes) -> {target_dir}; cli={cli}")
+    return cli
+
+
+async def _install_onionhop_async(
     runtime_dir: str,
     tag: str = "",
     asset_url: str = "",
     progress: Optional[Callable[[str, int, Optional[int], str], None]] = None,
 ) -> Dict[str, Any]:
-    """Download and unpack OnionHopCLI. `tag`/`asset_url` bypass GitHub metadata."""
+    """Async OnionHopCLI installer: all network I/O uses aiohttp (A1-A9, C1)."""
 
     def emit(phase: str, received: int = 0, total: Optional[int] = None, message: str = "") -> None:
         if progress is not None:
             try:
                 progress(phase, received, total, message)
-            except Exception:
-                pass
+            except Exception as e:
+                _log_error(f"CLI install: progress callback failed: {e}")
 
     def fail(message: str, **extra: Any) -> Dict[str, Any]:
         emit("error", 0, None, message)
+        _log_error(f"CLI install failed: {message}")
         return {"ok": False, "error": message, **extra}
 
     emit("metadata", 0, None, "Получение информации о релизе / release info…")
     target_dir = os.path.join(runtime_dir, "onionhop-cli")
-    os.makedirs(target_dir, exist_ok=True)
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except Exception as e:
+        return fail(f"Не удалось создать папку {target_dir}: {e}")
     arch = _detect_arch()
     want = f"linux-{arch}.tar.gz"
-    assets: List[Any] = []
     used_fallback = False
     meta_error = ""
 
     if asset_url or tag:
-        # The user supplied a release tag or a direct asset URL: no metadata call.
         release: Dict[str, Any] = {"tag_name": tag, "assets": []}
     else:
         try:
-            release = _resolve_latest_release()
+            release = await _resolve_latest_release_async()
         except Exception as e:
             meta_error = str(e)
             used_fallback = True
             tag = ONIONHOP_FALLBACK_TAG
-            _log(f"release metadata unavailable ({meta_error}); using fallback {tag}")
+            _log_error(f"CLI install: release metadata unavailable ({meta_error}); fallback tag={tag}")
             emit("metadata", 0, None, f"GitHub API недоступен; пробуем запасной тег {tag}")
             release = {"tag_name": tag, "assets": []}
 
@@ -1231,8 +1421,7 @@ def _install_onionhop_blocking(
     asset = None
     if not asset_url:
         for a in assets:
-            name = str(a.get("name") or "")
-            if name.startswith("OnionHopCLI") and name.endswith(want):
+            if str(a.get("name") or "").startswith("OnionHopCLI") and str(a.get("name") or "").endswith(want):
                 asset = a
                 break
         if asset is None:
@@ -1260,34 +1449,41 @@ def _install_onionhop_blocking(
                 "Укажите тег (например v3.12) или прямую ссылку на .tar.gz в поле ниже.",
                 assets=[str(a.get("name") or "") for a in assets],
             )
+        # Valid GitHub form: /releases/download/<TAG>/<NAME> (never /download/latest/).
         asset_name = f"OnionHopCLI-{version}-{want}"
         url = f"https://github.com/center2055/OnionHop/releases/download/{tag}/{asset_name}"
+    try:
+        expected_size = int(asset.get("size")) if asset and asset.get("size") else None
+    except Exception:
+        expected_size = None
+    _log(f"CLI install: resolved asset={asset_name}; url={_safe_url(url)}; expected_size={expected_size}")
 
-    # Optional SHA-256 (also mirrored). A missing checksum never blocks the install.
+    # SHA-256 from the release's .sha256.txt asset (actual bytes are hashed below).
     checksum_url = ""
     for a in assets:
         if (a.get("name") or "") == asset_name + ".sha256.txt":
             checksum_url = str(a.get("browser_download_url") or "")
             break
     if not checksum_url and url.endswith(".tar.gz"):
-        checksum_url = url + ".sha256.txt"
+        checksum_url = url + ".sha256.txt"   # e.g. .../OnionHopCLI-3.12-linux-x64.tar.gz.sha256.txt
     expected_sha = None
     if checksum_url:
         emit("verify", 0, None, "Проверка SHA-256…")
         try:
-            raw, _ = fetch_bytes(mirror_urls(checksum_url), timeout=15, label="SHA256")
+            raw, _ = await fetch_bytes_async(mirror_urls(checksum_url), 15.0, "SHA256")
             candidate = re.split(r"\s+", raw.decode("utf-8", errors="replace").strip())[0].lower()
             if re.fullmatch(r"[0-9a-f]{64}", candidate):
                 expected_sha = candidate
-        except Exception:
-            expected_sha = None
+                _log(f"CLI install: expected SHA-256={expected_sha} (from {checksum_url})")
+        except Exception as e:
+            _log_error(f"CLI install: SHA-256 file unavailable ({checksum_url}): {e}")
 
     errors: List[str] = []
     data: Optional[bytes] = None
     used = None
     mirrors = mirror_urls(url)
     for index, mirror_url in enumerate(mirrors):
-        host = mirror_url.split("/")[2] if "://" in mirror_url else mirror_url
+        host = _host_of(mirror_url)
         label = f"Загрузка через {host} ({index + 1}/{len(mirrors)})"
         emit("download", 0, None, label)
 
@@ -1295,21 +1491,27 @@ def _install_onionhop_blocking(
             emit("download", done, total, _label)
 
         try:
-            blob, used = fetch_bytes([mirror_url], timeout=180, label="OnionHop CLI", progress=on_chunk)
+            blob, used = await fetch_bytes_async(
+                [mirror_url], 180.0, "OnionHop CLI", on_chunk, expected_size=expected_size
+            )
             if expected_sha:
-                actual = hashlib.sha256(blob).hexdigest()
+                actual = await asyncio.to_thread(lambda b=blob: hashlib.sha256(b).hexdigest())
                 if actual != expected_sha:
-                    raise RuntimeError(f"SHA-256 не совпал ({actual[:12]}… вместо {expected_sha[:12]}…)")
+                    # A7: both hashes are always logged, never just a short prefix.
+                    _log_error(
+                        f"CLI install: SHA-256 MISMATCH asset={asset_name} url={_safe_url(used)} "
+                        f"expected={expected_sha} actual={actual}"
+                    )
+                    raise RuntimeError(f"SHA-256 не совпал: expected={expected_sha}, actual={actual}")
+                _log(f"CLI install: SHA-256 OK ({actual}) via {_safe_url(used)}")
             data = blob
             break
         except Exception as e:
             errors.append(f"{host}: {e}")
-            _log(f"CLI download via {mirror_url} failed: {e}")
+            _log_error(f"CLI install: download via {mirror_url} failed: {type(e).__name__}: {e}")
 
     if data is None:
-        hint = ""
-        if used_fallback or asset_url or tag:
-            hint = (" Проверьте тег/ссылку: Expected asset " + asset_name)
+        hint = " Проверьте тег/ссылку: expected asset " + asset_name if (used_fallback or asset_url or tag) else ""
         return fail(
             "Не удалось скачать OnionHop CLI ни с одного зеркала: " + "; ".join(errors) + hint,
             asset=asset_name,
@@ -1319,54 +1521,21 @@ def _install_onionhop_blocking(
 
     emit("extract", 0, None, "Распаковка OnionHop CLI…")
     try:
-        with tempfile.TemporaryDirectory() as td:
-            archive = os.path.join(td, "onionhop-cli.tar.gz")
-            with open(archive, "wb") as f:
-                f.write(data)
-            with tarfile.open(archive, "r:gz") as tf:
-                tf.extractall(target_dir)
+        cli = await asyncio.to_thread(_finalize_onionhop_cli, data, target_dir, asset_name, arch)
     except Exception as e:
         return fail(f"Распаковка не удалась: {e}", asset=asset_name)
 
-    cli = None
-    for root, _dirs, files in os.walk(target_dir):
-        for name in CLI_BINARY_NAMES:
-            if name in files:
-                cli = os.path.join(root, name)
-                break
-        if cli:
-            break
-    if cli:
-        try:
-            os.chmod(cli, 0o755)
-        except Exception:
-            pass
-        try:
-            for root, _dirs, files in os.walk(os.path.dirname(cli)):
-                for f in files:
-                    p = os.path.join(root, f)
-                    if os.access(p, os.R_OK) and not os.access(p, os.X_OK):
-                        os.chmod(p, 0o755)
-        except Exception:
-            pass
-
-    if not cli:
-        return fail(
-            f"В архиве {asset_name} не найден OnionHopV3.Cli для linux-{arch}", asset=asset_name
-        )
     emit("done", 1, 1, "OnionHop CLI установлен")
-    result: Dict[str, Any] = {
+    return {
         "ok": True,
         "cli_path": cli,
         "version": tag,
         "asset": asset_name,
-        "via": (used or "").split("/")[2] if used else None,
+        "via": _host_of(str(used or "")),
         "sha256": expected_sha,
+        "fallback_tag": tag if used_fallback else None,
+        "metadata_error": meta_error if used_fallback else None,
     }
-    if used_fallback:
-        result["fallback_tag"] = tag
-        result["metadata_error"] = meta_error
-    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1387,8 +1556,8 @@ def _plugin_version() -> str:
         value = getattr(decky, "DECKY_PLUGIN_VERSION", "")
         if value:
             return str(value)
-    except Exception:
-        pass
+    except Exception as e:
+        _log_error(f"could not read DECKY_PLUGIN_VERSION: {e}")
     try:
         with open(os.path.join(str(decky.DECKY_PLUGIN_DIR), "package.json"), "r", encoding="utf-8") as f:
             return str(json.load(f).get("version") or "0.0.0")
@@ -1400,15 +1569,24 @@ def _release_from_api(data: Dict[str, Any]) -> Dict[str, Any]:
     tag = str(data.get("tag_name") or "")
     assets = data.get("assets") or []
     asset_url = ""
+    asset_size = None
     for asset in assets:
         if (asset.get("name") or "") == UPDATE_ASSET_NAME:
             asset_url = str(asset.get("browser_download_url") or "")
+            try:
+                asset_size = int(asset.get("size")) if asset.get("size") else None
+            except Exception:
+                asset_size = None
             break
     if not asset_url:
         for asset in assets:
             name = str(asset.get("name") or "")
             if name.lower().endswith(".zip") and "oniondeck" in name.lower():
                 asset_url = str(asset.get("browser_download_url") or "")
+                try:
+                    asset_size = int(asset.get("size")) if asset.get("size") else None
+                except Exception:
+                    asset_size = None
                 break
     if not asset_url and tag:
         asset_url = f"https://github.com/{PLUGIN_GITHUB_REPO}/releases/download/{tag}/{UPDATE_ASSET_NAME}"
@@ -1418,50 +1596,50 @@ def _release_from_api(data: Dict[str, Any]) -> Dict[str, Any]:
         "notes": str(data.get("body") or ""),
         "published_at": data.get("published_at"),
         "asset_url": asset_url,
+        "asset_size": asset_size,
         "source": "api.github.com",
     }
 
 
-def _latest_plugin_release() -> Dict[str, Any]:
-    """Find the newest OnionDeck release, tolerating blocked GitHub API access."""
+async def _latest_plugin_release_async() -> Dict[str, Any]:
+    """Async releases/latest lookup with User-Agent, rate-limit logging and fallback."""
     errors: List[str] = []
-    for url in mirror_urls(UPDATE_API_LATEST):
-        try:
-            req = urllib.request.Request(
-                url, headers={**_HTTP_HEADERS, "Accept": "application/vnd.github+json"}
-            )
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            if isinstance(data, dict) and data.get("tag_name"):
-                return _release_from_api(data)
-        except Exception as e:
-            host = url.split("/")[2] if "://" in url else url
-            errors.append(f"{host}: {type(e).__name__}")
+    try:
+        data, used = await fetch_json_async(
+            mirror_urls(UPDATE_API_LATEST), 20.0, "OnionDeck release API"
+        )
+        if data.get("tag_name"):
+            release = _release_from_api(data)
+            release["source"] = f"api:{_host_of(used)}"
+            _log(f"OnionDeck release metadata via {used}: tag={data['tag_name']}")
+            return release
+    except Exception as e:
+        _log_error(f"OnionDeck release API failed (403/rate limit possible): {type(e).__name__}: {e}")
+        errors.append(f"api:{e}")
 
-    # Fallback: follow the releases/latest redirect (or parse a mirror's HTML).
     for url in mirror_urls(UPDATE_RELEASES_LATEST):
         try:
-            req = urllib.request.Request(url, headers=_HTTP_HEADERS)
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                final_url = resp.geturl()
-                body = resp.read(512 * 1024).decode("utf-8", errors="replace")
-            match = re.search(r"/releases/tag/([^/?#\"'<> ]+)", final_url)
+            body, final = await fetch_text_async(
+                [url], 20.0, "OnionDeck releases page", 512 * 1024
+            )
+            match = re.search(r"/releases/tag/([^/?#\"'<> ]+)", final)
             if not match:
                 match = re.search(r"/releases/tag/([^/?#\"'<> ]+)", body)
             if match:
                 tag = match.group(1)
+                _log(f"OnionDeck release tag via {url}: {tag}")
                 return {
                     "tag": tag,
                     "html_url": f"https://github.com/{PLUGIN_GITHUB_REPO}/releases/tag/{tag}",
                     "notes": "",
                     "published_at": None,
                     "asset_url": f"https://github.com/{PLUGIN_GITHUB_REPO}/releases/download/{tag}/{UPDATE_ASSET_NAME}",
-                    "source": url.split("/")[2] if "://" in url else url,
+                    "asset_size": None,
+                    "source": _host_of(url),
                 }
         except Exception as e:
-            host = url.split("/")[2] if "://" in url else url
-            errors.append(f"{host}: {type(e).__name__}")
-
+            _log_error(f"OnionDeck release page failed via {url}: {type(e).__name__}: {e}")
+            errors.append(f"{_host_of(url)}:{e}")
     raise RuntimeError("could not reach GitHub releases (" + ", ".join(errors) + ")")
 
 
@@ -1471,6 +1649,8 @@ def _validate_plugin_zip(data: bytes, expected_version: str = "") -> Tuple[str, 
         raise RuntimeError("update archive is suspiciously small")
     if len(data) > 80 * 1024 * 1024:
         raise RuntimeError("update archive is too large")
+    if data[:2] != b"PK":
+        raise RuntimeError("update archive is not a ZIP (missing PK header)")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except Exception as e:
@@ -1562,16 +1742,21 @@ case "$PLUGIN_DIR" in
 esac
 [ -f "$PLUGIN_DIR/plugin.json" ] || {{ echo "refusing: $PLUGIN_DIR/plugin.json missing"; exit 1; }}
 [ -f "$STAGED/plugin.json" ] || {{ echo "refusing: $STAGED/plugin.json missing"; exit 1; }}
-rm -rf "$BACKUP"
+OLD="$BACKUP.old"
+rm -rf "$BACKUP" "$OLD"
 echo "backing up to $BACKUP"
 cp -a "$PLUGIN_DIR" "$BACKUP"
-echo "replacing $PLUGIN_DIR"
-rm -rf "$PLUGIN_DIR"
-if ! mv "$STAGED" "$PLUGIN_DIR"; then
-  echo "move failed; restoring backup"
-  cp -a "$BACKUP" "$PLUGIN_DIR" || true
+echo "replacing $PLUGIN_DIR (atomic rename, rollback available)"
+if ! mv "$PLUGIN_DIR" "$OLD"; then
+  echo "could not move old plugin aside; nothing changed"
   exit 1
 fi
+if ! mv "$STAGED" "$PLUGIN_DIR"; then
+  echo "move failed; rolling back"
+  mv "$OLD" "$PLUGIN_DIR" || cp -a "$BACKUP" "$PLUGIN_DIR" || true
+  exit 1
+fi
+rm -rf "$OLD"
 chown -R --reference="$BACKUP" "$PLUGIN_DIR" 2>/dev/null || chown -R root:root "$PLUGIN_DIR" 2>/dev/null || true
 chmod 755 "$PLUGIN_DIR" 2>/dev/null || true
 echo "update applied; restarting Decky Loader"
@@ -1655,8 +1840,8 @@ class Plugin:
                 saved = json.load(f)
             if isinstance(saved, dict):
                 data.update(saved)
-        except Exception:
-            pass
+        except Exception as e:
+            _log_error(f"could not load settings file: {e}")
         return data
 
     def _save_settings(self) -> None:
@@ -1692,8 +1877,8 @@ class Plugin:
                 await self._poll_task
             except asyncio.CancelledError:
                 pass
-            except Exception:
-                pass
+            except Exception as e:
+                _log_error(f"poll task shutdown failed: {e}")
         await self.manager.stop_cli()
         _log(f"{PLUGIN_NAME} unloaded")
 
@@ -1721,8 +1906,8 @@ class Plugin:
     async def _emit_status(self, status: Dict[str, Any]) -> None:
         try:
             await decky.emit(STATUS_EVENT, status)
-        except Exception:
-            pass
+        except Exception as e:
+            _log_error(f"status emit failed: {e}")
 
     # ---- long-operation progress -----------------------------------------
 
@@ -1753,8 +1938,8 @@ class Plugin:
         if self.loop is not None:
             try:
                 asyncio.run_coroutine_threadsafe(self._emit_progress(), self.loop)
-            except Exception:
-                pass
+            except Exception as e:
+                _log_error(f"progress emit scheduling failed: {e}")
 
     def _reset_progress(self, phase: str = "metadata", message: str = "") -> None:
         self._install_progress = {
@@ -1768,14 +1953,14 @@ class Plugin:
         if self.loop is not None:
             try:
                 asyncio.run_coroutine_threadsafe(self._emit_progress(), self.loop)
-            except Exception:
-                pass
+            except Exception as e:
+                _log_error(f"progress emit scheduling failed: {e}")
 
     async def _emit_progress(self) -> None:
         try:
             await decky.emit(INSTALL_PROGRESS_EVENT, dict(self._install_progress))
-        except Exception:
-            pass
+        except Exception as e:
+            _log_error(f"progress emit failed: {e}")
 
     async def get_install_progress(self) -> Dict[str, Any]:
         return dict(self._install_progress)
@@ -1816,6 +2001,27 @@ class Plugin:
 
     def _vpn_bridges_file(self) -> str:
         return os.path.join(self.manager.settings_dir(), "vpn_russia_bridges.txt")
+
+    def _update_cache_file(self) -> str:
+        return os.path.join(self.manager.settings_dir(), "update_check_cache.json")
+
+    def _load_update_cache(self) -> Dict[str, Any]:
+        try:
+            with open(self._update_cache_file(), "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except Exception as e:
+            _log_error(f"update cache read failed ({self._update_cache_file()}): {e}")
+            return {}
+
+    def _save_update_cache(self, release: Dict[str, Any]) -> None:
+        data = {"checked_at": time.time(), "release": release}
+        try:
+            update_json_file(self._update_cache_file(), data)
+        except Exception as e:
+            _log_error(f"update cache write failed ({self._update_cache_file()}): {e}")
 
     def _apply_bridge_source_to_onionhop(self, source: str) -> Dict[str, Any]:
         """Write the selected bridge list into OnionHop's own settings.json."""
@@ -1955,8 +2161,8 @@ class Plugin:
         try:
             with open(self._vpn_bridges_file(), "r", encoding="utf-8") as f:
                 vpn = f.read()
-        except Exception:
-            pass
+        except Exception as e:
+            _log_error(f"could not read VPN RUSSIA cache: {e}")
         vpn_lines = parse_bridge_lines(vpn)
         custom_lines = parse_bridge_lines(str(_safe(self._settings, "custom_bridges", "")))
         return {
@@ -1993,13 +2199,14 @@ class Plugin:
     async def update_vpn_russia_bridges(self) -> Dict[str, Any]:
         """Fetch igareck/vpn-configs-for-russia TOR-BRIDGES via mirrors and cache it."""
         try:
-            data, used = await asyncio.to_thread(
-                fetch_bytes, mirror_urls(VPN_RUSSIA_RAW), 25.0, "VPN RUSSIA bridges"
+            data, used = await fetch_bytes_async(
+                mirror_urls(VPN_RUSSIA_RAW), 25.0, "VPN RUSSIA bridges"
             )
-        except Exception:
+        except Exception as e:
+            _log_error(f"VPN RUSSIA raw fetch failed: {e}; trying contents API")
             # fallback: GitHub contents API (base64) through the same mirrors
-            blob, used = await asyncio.to_thread(
-                fetch_bytes, mirror_urls(VPN_RUSSIA_API), 25.0, "VPN RUSSIA bridges API"
+            blob, used = await fetch_bytes_async(
+                mirror_urls(VPN_RUSSIA_API), 25.0, "VPN RUSSIA bridges API"
             )
             payload = json.loads(blob.decode("utf-8", errors="replace"))
             data = base64.b64decode(payload.get("content", ""))
@@ -2134,20 +2341,41 @@ class Plugin:
     # ---- self-update -------------------------------------------------------
 
     async def get_update_info(self) -> Dict[str, Any]:
-        """Check GitHub releases for a newer OnionDeck (safe, no download)."""
+        """B4: cached, at most one GitHub API check per 6 hours."""
         current = _plugin_version()
-        try:
-            release = await asyncio.to_thread(_latest_plugin_release)
-        except Exception as e:
-            return {
-                "ok": False,
-                "code": "update_check_failed",
-                "error": str(e),
-                "current_version": current,
-                "checked_at": time.time(),
-            }
+        cache = self._load_update_cache()
+        now = time.time()
+        cached_release = cache.get("release") if isinstance(cache.get("release"), dict) else None
+        cached_at = float(cache.get("checked_at") or 0)
+        from_cache = False
+        stale = False
+
+        if cached_release and now - cached_at < UPDATE_CACHE_TTL:
+            release = cached_release
+            from_cache = True
+        else:
+            try:
+                release = await _latest_plugin_release_async()
+                self._save_update_cache(release)
+            except Exception as e:
+                # On 403/rate limit (or full outage) a stale cache is still useful.
+                if cached_release and now - cached_at < UPDATE_CACHE_STALE_TTL:
+                    release = cached_release
+                    from_cache = True
+                    stale = True
+                    _log_error(f"update check failed, using stale cache: {e}")
+                else:
+                    return {
+                        "ok": False,
+                        "code": "update_check_failed",
+                        "error": str(e),
+                        "current_version": current,
+                        "checked_at": now,
+                    }
+
         tag = str(release.get("tag") or "")
         latest = tag.lstrip("vV")
+        # B3: semantic tuple comparison, never string comparison.
         current_key = _version_key(current)
         latest_key = _version_key(latest)
         available = latest_key > current_key and latest_key != (0, 0, 0)
@@ -2161,8 +2389,11 @@ class Plugin:
             "notes": (release.get("notes") or "")[:4000],
             "published_at": release.get("published_at"),
             "asset_url": release.get("asset_url"),
+            "asset_size": release.get("asset_size"),
             "source": release.get("source"),
-            "checked_at": time.time(),
+            "checked_at": cached_at if from_cache else now,
+            "from_cache": from_cache,
+            "cache_stale": stale,
         }
 
     async def install_update(self) -> Dict[str, Any]:
@@ -2198,11 +2429,17 @@ class Plugin:
             def update_download(done: int, total: Optional[int]) -> None:
                 self._set_progress("update", done, total, "Downloading plugin update…")
 
-            data, used = await asyncio.to_thread(
-                fetch_bytes, mirror_urls(asset_url), 180.0, "OnionDeck update", update_download
+            data, used = await fetch_bytes_async(
+                mirror_urls(asset_url),
+                180.0,
+                "OnionDeck update",
+                update_download,
+                expected_size=info.get("asset_size"),
             )
             self._set_progress("verify", 0, None, "Checking update archive…")
-            top, _manifest = _validate_plugin_zip(data, str(info.get("latest_version") or ""))
+            top, _manifest = await asyncio.to_thread(
+                _validate_plugin_zip, data, str(info.get("latest_version") or "")
+            )
 
             update_dir = os.path.join(self.manager.runtime_dir(), "update")
             os.makedirs(update_dir, exist_ok=True)
@@ -2214,10 +2451,10 @@ class Plugin:
             os.replace(tmp_zip, zip_path)
 
             stage_parent = os.path.join(update_dir, f"stage-{tag_safe}")
-            shutil.rmtree(stage_parent, ignore_errors=True)
-            os.makedirs(stage_parent, exist_ok=True)
+            await asyncio.to_thread(shutil.rmtree, stage_parent, True)
+            await asyncio.to_thread(os.makedirs, stage_parent, True)
             self._set_progress("extract", 0, None, "Extracting update…")
-            staged_root = _extract_plugin_zip(data, stage_parent, top)
+            staged_root = await asyncio.to_thread(_extract_plugin_zip, data, stage_parent, top)
 
             # Refuse to install a broken backend: compile the new main.py first.
             self._set_progress("verify", 0, None, "Checking new backend…")
@@ -2236,7 +2473,19 @@ class Plugin:
             plugin_dir = os.path.realpath(str(decky.DECKY_PLUGIN_DIR or ""))
             if not plugin_dir or not os.path.isfile(os.path.join(plugin_dir, "plugin.json")):
                 raise RuntimeError("could not locate the installed OnionDeck directory")
-            scheduled = _schedule_update(plugin_dir, staged_root, update_dir, tag)
+            if not os.access(plugin_dir, os.W_OK) or not os.access(os.path.dirname(plugin_dir), os.W_OK):
+                _log_error(
+                    f"update: permission denied for {plugin_dir} / {os.path.dirname(plugin_dir)}; "
+                    "nothing was replaced"
+                )
+                raise OnionDeckError(
+                    "Нет прав на замену файлов плагина. Установите ZIP вручную через Decky "
+                    "или проверьте права /home/deck/homebrew/plugins/OnionDeck.",
+                    code="update_permission_denied",
+                )
+            scheduled = await asyncio.to_thread(
+                _schedule_update, plugin_dir, staged_root, update_dir, tag
+            )
         except OnionDeckError as e:
             self._update_in_progress = False
             self._set_progress("error", 0, None, str(e))
@@ -2255,15 +2504,15 @@ class Plugin:
             asyncio.get_running_loop().call_later(
                 60, setattr, self, "_update_in_progress", False
             )
-        except Exception:
-            pass
+        except Exception as e:
+            _log_error(f"could not schedule loader restart: {e}")
         return {
             "ok": True,
             "updated": True,
             "version": info.get("latest_version"),
             "tag": tag,
             "restarting": True,
-            "via": (used or "").split("/")[2] if used else None,
+            "via": _host_of(str(used or "")) if used else None,
             "log": scheduled["log"],
             "backup": scheduled["backup"],
         }

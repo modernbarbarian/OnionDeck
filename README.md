@@ -1,7 +1,7 @@
 # OnionDeck
 
 **Репозиторий:** https://github.com/modernbarbarian/OnionDeck ·
-**Готовый архив для установки:** https://github.com/modernbarbarian/OnionDeck/releases/download/v1.2.1/OnionDeck.zip
+**Готовый архив для установки:** https://github.com/modernbarbarian/OnionDeck/releases/download/v1.2.2/OnionDeck.zip
 (или https://github.com/modernbarbarian/OnionDeck/releases/latest)
 
 **Decky Loader plugin for Steam Deck** that lets you control **[OnionHop](https://github.com/center2055/OnionHop)** (route your traffic through **Tor**) from **Gaming Mode**, without switching to Desktop Mode.
@@ -97,7 +97,7 @@ python3 tests/test_manager.py      # hardware-free backend smoke tests (see test
 
 Open **OnionDeck → Plugin updates → Check for updates**. If a newer GitHub release exists, press **Install update**: the plugin downloads the release ZIP (direct GitHub first, then the mirrors), rejects anything that is not a safe single-folder `OnionDeck` archive with a valid `plugin.json`/`main.py`/matching version, compiles the new backend, backs up the current installation under `<DECKY_PLUGIN_RUNTIME_DIR>/update/backup/`, replaces the plugin files and runs `systemctl --no-block restart plugin_loader.service`. The panel reloads automatically; settings and OnionHop data live outside the plugin folder and are preserved. The log is at `<DECKY_PLUGIN_RUNTIME_DIR>/update/update.log` (also shown in the UI). If the loader restart fails, reboot the Deck to finish.
 
-> The updater itself arrives **with v1.2.0**. If you are on v1.1.0 or older, install v1.2.0 once from the release ZIP; subsequent updates work in-plugin.
+> The updater itself arrived in **v1.2.0**. If you are older than that, install v1.2.2 once from the release ZIP; subsequent updates work in-plugin. The release check is cached for 6 hours (`<DECKY_PLUGIN_SETTINGS_DIR>/update_check_cache.json`) to avoid GitHub's 60 requests/hour API limit; a stale cache is reused on HTTP 403. All downloads (CLI, mirrors, plugin ZIP, bridge lists) now use **aiohttp** asynchronously with `allow_redirects=True`, `User-Agent: Decky-OnionHop/1.2.2`, status/Content-Type/size checks and `decky.logger.error` diagnostics; plugin ZIPs are additionally checked for the `PK` magic.
 
 ---
 

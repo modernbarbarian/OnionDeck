@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -151,7 +152,7 @@ def test_build_connect_args():
     print("✓ connect flags, bridge parsing and mirrors")
 
 
-def test_install_fallback_and_progress():
+async def test_install_fallback_and_progress():
     import io
     import tarfile
 
@@ -167,7 +168,7 @@ def test_install_fallback_and_progress():
 
     calls = []
 
-    def fake_fetch(urls, timeout=30.0, label="download", progress=None):
+    async def fake_fetch(urls, timeout=30.0, label="download", progress=None, expected_size=None):
         url = urls[0]
         calls.append(url)
         if url.endswith(".sha256.txt"):
@@ -177,31 +178,60 @@ def test_install_fallback_and_progress():
             progress(len(blob), len(blob))
         return blob, url
 
-    original_fetch = main.fetch_bytes
-    original_resolve = main._resolve_latest_release
-    main.fetch_bytes = fake_fetch
+    original_fetch = main.fetch_bytes_async
+    original_resolve = main._resolve_latest_release_async
+    main.fetch_bytes_async = fake_fetch
 
-    def no_metadata():
+    async def no_metadata():
         raise RuntimeError("GitHub blocked")
 
-    main._resolve_latest_release = no_metadata
+    main._resolve_latest_release_async = no_metadata
     phases = []
 
     def report(phase, received=0, total=None, message=""):
         phases.append((phase, received, total))
 
     try:
-        result = main._install_onionhop_blocking(tempfile.mkdtemp(), progress=report)
+        result = await main._install_onionhop_async(tempfile.mkdtemp(), progress=report)
     finally:
-        main.fetch_bytes = original_fetch
-        main._resolve_latest_release = original_resolve
+        main.fetch_bytes_async = original_fetch
+        main._resolve_latest_release_async = original_resolve
 
     assert result["ok"] and result["cli_path"], result
     assert result.get("fallback_tag") == main.ONIONHOP_FALLBACK_TAG, result
     assert "verify" in [p[0] for p in phases], phases
     assert phases.count(("download", len(blob), len(blob))) == 1, phases
     assert "extract" in [p[0] for p in phases] and "done" in [p[0] for p in phases], phases
-    print("✓ fallback release tag + install progress phases")
+    print("✓ async fallback release + install progress phases")
+
+
+async def test_update_cache_on_rate_limit():
+    decky = sys.modules["decky"]
+    old_settings = decky.DECKY_PLUGIN_SETTINGS_DIR
+    td = tempfile.mkdtemp()
+    decky.DECKY_PLUGIN_SETTINGS_DIR = td
+    release = {
+        "tag": "v9.9.9",
+        "asset_url": "https://github.com/x/y/releases/download/v9.9.9/OnionDeck.zip",
+        "asset_size": 123,
+    }
+    with open(os.path.join(td, "update_check_cache.json"), "w", encoding="utf-8") as f:
+        json.dump({"checked_at": time.time() - 60, "release": release}, f)
+
+    original = main._latest_plugin_release_async
+
+    async def blocked():
+        raise RuntimeError("HTTP 403 rate limit exceeded")
+
+    main._latest_plugin_release_async = blocked
+    try:
+        result = await main.Plugin().get_update_info()
+    finally:
+        main._latest_plugin_release_async = original
+        decky.DECKY_PLUGIN_SETTINGS_DIR = old_settings
+    assert result["ok"] and result["from_cache"], result
+    assert result["latest_version"] == "9.9.9" and result["asset_size"] == 123, result
+    print("✓ update check cache used on GitHub rate limit")
 
 
 def test_version_and_update_zip():
@@ -229,7 +259,12 @@ def test_version_and_update_zip():
         raise AssertionError("foreign plugin zip accepted")
     except RuntimeError:
         pass
-    print("✓ version parsing + update ZIP validation")
+    try:
+        main._validate_plugin_zip(b"<html>not a zip</html>" * 20)
+        raise AssertionError("HTML body accepted as update ZIP")
+    except RuntimeError as e:
+        assert "PK" in str(e), e
+    print("✓ version parsing + update ZIP validation (incl. PK magic)")
 
 
 async def test_safe_backend_errors():
@@ -267,7 +302,8 @@ async def test_bridge_lists_and_sudo():
 
 async def main_async():
     test_build_connect_args()
-    test_install_fallback_and_progress()
+    await test_install_fallback_and_progress()
+    await test_update_cache_on_rate_limit()
     test_version_and_update_zip()
     await test_manager()
     await test_tor_control()
