@@ -1,0 +1,146 @@
+"""
+Local, hardware-free smoke tests for OnionDeck's Python backend.
+
+Run from the plugin root:
+    python3 tests/test_manager.py
+
+It injects a tiny `decky` stub and uses a fake OnionHopV3.Cli REPL that
+reproduces the real CLI's output format. It also starts a fake Tor control
+server to verify cookie auth + GETINFO parsing + NEWNYM, and checks SOCKS5
+greeting/CONNECT framing. None of this requires a Steam Deck or Tor.
+"""
+import asyncio
+import os
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.modules["decky"] = __import__("stub_decky")
+sys.path.insert(0, ROOT)
+import main  # noqa: E402
+
+FAKE_CLI = os.path.join(HERE, "fake_cli.py")
+
+
+async def test_manager():
+    mgr = main.OnionHopManager()
+    await mgr.start_cli(FAKE_CLI)
+    assert mgr.is_running()
+    v = await mgr.version()
+    assert v and "OnionHop CLI" in v, v
+    res = await mgr.connect(dict(main.DEFAULT_SETTINGS))
+    assert mgr.cli_connected and mgr.socks_port == 9050, res
+    assert any("Connected via" in l for l in res["output"]), res
+    assert (await mgr.new_identity())["ok"]
+    assert (await mgr.set_exit_country("de"))["ok"]
+    assert (await mgr.snowflake_start(5))["ok"]
+    assert (await mgr.scan_bridges("obfs4", 50))["ok"]
+    assert (await mgr.ensure_deps())["ok"]
+    await mgr.disconnect()
+    assert not mgr.cli_connected
+    await mgr.stop_cli()
+    assert not mgr.is_running()
+    print("✓ manager + fake CLI REPL")
+
+
+async def test_tor_control():
+    async def fake_tor(reader, writer):
+        await reader.readline()  # AUTHENTICATE <cookie>
+        writer.write(b"250 OK\r\n")
+        await writer.drain()
+        replies = {
+            "GETINFO version": b"250-version=Tor 0.4.8.13\r\n250 OK\r\n",
+            "GETINFO status/bootstrap-phase":
+                b'250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY="Done"\r\n250 OK\r\n',
+            "GETINFO traffic/read": b"250-traffic/read=12345\r\n250 OK\r\n",
+            "GETINFO traffic/written": b"250-traffic/written=6789\r\n250 OK\r\n",
+            "GETINFO net/listeners/socks": b'250-net/listeners/socks="127.0.0.1:9050"\r\n250 OK\r\n',
+            "SIGNAL NEWNYM": b"250 OK\r\n",
+        }
+        while True:
+            raw = await reader.readline()
+            if not raw:
+                break
+            cmd = raw.decode(errors="replace").strip()
+            if cmd == "QUIT":
+                writer.write(b"250 closing\r\n")
+                await writer.drain()
+                break
+            writer.write(replies.get(cmd, b"510 Unrecognized\r\n"))
+            await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(fake_tor, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    td = tempfile.mkdtemp()
+    with open(os.path.join(td, "control_port.txt"), "w") as f:
+        f.write("PORT=127.0.0.1:%d" % port)
+    with open(os.path.join(td, "control_auth_cookie"), "wb") as f:
+        f.write(b"\x01\x02\x03\x04")
+
+    mgr = main.OnionHopManager()
+    mgr.tor_data_dir = lambda: td  # type: ignore[method-assign]
+    info = await mgr.tor_info()
+    assert info["tor_control_available"] and info["tor_bootstrap"] == 100, info
+    assert info["bytes_read"] == 12345 and info["bytes_written"] == 6789, info
+    assert info["tor_version"] == "Tor 0.4.8.13", info
+    assert (await mgr.tor_control(["SIGNAL NEWNYM"])) == ["250 OK"]
+    server.close()
+    await server.wait_closed()
+    print("✓ Tor control (cookie auth, GETINFO, NEWNYM)")
+
+
+async def test_socks5_framing():
+    async def fake_socks(reader, writer):
+        greeting = await reader.readexactly(3)
+        assert greeting == b"\x05\x01\x00", greeting
+        writer.write(b"\x05\x00")
+        await writer.drain()
+        try:
+            head = await asyncio.wait_for(reader.readexactly(5), 0.5)  # CONNECT request
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+            writer.close()  # greeting-only probe (socks5_check)
+            return
+        assert head[0] == 5 and head[1] == 1 and head[2] == 0 and head[3] == 3
+        n = head[4]
+        host = await reader.readexactly(n + 2)
+        assert host.endswith(b"\x01\xbb")  # port 443
+        writer.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x50")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(fake_socks, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    mgr = main.OnionHopManager()
+    assert await mgr.socks5_check(port)
+    assert await mgr.socks5_connect_check(port)
+    server.close()
+    await server.wait_closed()
+    print("✓ SOCKS5 greeting + CONNECT framing")
+
+
+def test_build_connect_args():
+    a = main.build_connect_args({})
+    assert a[:6] == ["connect", "--smart", "on", "--mode", "proxy", "--proxy-scope"], a
+    b = main.build_connect_args({
+        "mode": "tun", "bridges": True, "bridge_type": "snowflake", "exit_country": "DE",
+        "engine": "classic", "lan": True, "lan_interface": "wlan0", "sni": "a.com,b.com",
+    })
+    for flag in ("--mode tun", "--tun-stack gvisor", "--bridges on", "--bridge-type snowflake",
+                 "--exit de", "--engine classic", "--lan on", "--lan-interface wlan0", "--sni a.com,b.com"):
+        assert flag in " ".join(b), (flag, b)
+    print("✓ connect flag mapping")
+
+
+async def main_async():
+    test_build_connect_args()
+    await test_manager()
+    await test_tor_control()
+    await test_socks5_framing()
+    print("\nALL TESTS PASSED")
+
+
+if __name__ == "__main__":
+    asyncio.run(main_async())

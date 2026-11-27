@@ -1,0 +1,125 @@
+# OnionDeck
+
+**Decky Loader plugin for Steam Deck** that lets you control **[OnionHop](https://github.com/center2055/OnionHop)** (route your traffic through **Tor**) from **Gaming Mode**, without switching to Desktop Mode.
+
+OnionHop itself is a separate, GPL‑3.0, cross‑platform app by its own authors. OnionDeck does **not** bundle or reimplement Tor — it launches OnionHop's **headless CLI** (`OnionHopV3.Cli`, part of OnionHop V3) as a child process, sends it commands, and *independently verifies* what's really happening (SOCKS5 handshake, Tor control‑port bootstrap, traffic counters). Nothing is hidden.
+
+> ⚠️ Tor usage can be illegal or restricted in some jurisdictions. OnionHop is provided "as‑is". You are responsible for complying with local laws. Routing a console/game through Tor also slows it down and can break online games / anti‑cheat. Use at your own risk.
+
+---
+
+## What you get in Gaming Mode
+
+A **OnionDeck** panel in the Decky (Quick Access → Decky) menu:
+
+- **Connect / Disconnect** to Tor; live status dot, connection state, current **Tor exit IP**.
+- **New Identity** — request a fresh Tor circuit (`SIGNAL NEWNYM`). Works on **Classic** & **ArtiHop**; **Arti** has no NEWNYM (reconnect instead). 10‑second rate limit enforced by OnionHop.
+- **Reconnect.**
+- **Test Tor connection** — active SOCKS5 `CONNECT` + Tor control check.
+- Truth readouts: Tor **SOCKS** `127.0.0.1:9050`, **HTTP**, Tor control available, **bootstrap %**, **traffic ↓/↑**, engine, mode.
+- **Smart Connect** on/off.
+- **Mode**: *Proxy* (no admin) or *TUN / VPN* (route **all** system traffic; **needs admin/root** — Decky's backend runs as root).
+- **Tor engine**: `auto` / `classic` (tor) / `arti` / `artihop` (fast 2‑hop; weaker anonymity; bridges ⇒ 3 hops).
+- **Proxy scope** (Proxy mode): `local` (don't touch system proxy), `socks`, `system`. Plus a **system‑proxy** toggle when connected.
+- **Bridges**: on/off; **type** `automatic/obfs4/snowflake/webtunnel/conjure/meek-azure/dnstt/vanilla/custom`; **source** `auto/online/collector/offline/custom`; **SNI/fronts**; **Snowflake AMP**; **scan** + **update** bridges.
+- **Exit country** (live `exit-country`, `auto` or ISO cc), **entry country**, **pinned exit relay** (40‑hex), **DNS‑over‑Tor provider**, **full DNS‑over‑Tor**.
+- **TUN** options: stack `gvisor/mixed/system`, core `sing-box/xray`. *(TUN needs root + sing‑box/Xray fetched by `deps`. On SteamOS, read‑only rootfs, firewall and SteamOS networking can interfere; Proxy mode is the safe default.)*
+- **LAN sharing** of the SOCKS/HTTP proxy.
+- **Volunteer as Snowflake proxy** (start/stop/status, capacity) — independent of your own connection.
+- **Ensure Tor dependencies** (`deps`: fetch/verify Tor, pluggable transports, sing‑box…).
+- **OnionHop program**: show/re‑detect `OnionHopV3.Cli`; set an explicit path; **Install / update OnionHop CLI** (downloads the official `OnionHopCLI-…linux-{x64,arm64}.tar.gz` from OnionHop's GitHub releases into the plugin's data dir, then runs `deps`).
+- **Logs** view of OnionHop CLI output. A raw `run_cli_command` backend passthrough exists for anything not surfaced.
+- **`proxy-scope local` by default** so OnionHop doesn't fight SteamOS's own networking; point Steam/browser at `127.0.0.1:9050`, or use TUN mode.
+
+Settings persist in `<DECKY_PLUGIN_SETTINGS_DIR>/settings.json`. OnionHop runs **isolated** in a private sandbox under `<DECKY_PLUGIN_RUNTIME_DIR>/onionhop/` (`XDG_DATA_HOME`/`XDG_CONFIG_HOME`/`XDG_CACHE_HOME`), so it never collides with a GUI OnionHop or shares its Tor data; its own files live in `…/onionhop/data/OnionHop/` (`tor-data/`, `control_port.txt`, `control_auth_cookie`, `settings.json`, downloaded Tor/transports). The plugin **never reads or stores your Tor cookie** outside that sandbox.
+
+---
+
+## Requirements
+
+- **Steam Deck (SteamOS 3.x)**, **Gaming Mode**.
+- **[Decky Loader](https://decky.xyz/)** installed.
+- **OnionHop V3 Linux CLI** on the Deck, one of:
+  - `OnionHopCLI-<version>-linux-x64.tar.gz` from [OnionHop releases](https://github.com/center2055/OnionHop/releases/latest) (Steam Deck = `x86_64`; `linux-arm64` for ARM builds), extracted e.g. to `/home/deck/Applications/onionhop-cli/` or `/opt/onionhop/`, with **`OnionHopV3.Cli` executable**; **or**
+  - let the plugin **Install / update OnionHop CLI** (needs network; downloads to `<DECKY_PLUGIN_RUNTIME_DIR>/onionhop-cli/`); **or**
+  - point **OnionHopV3.Cli path** at the binary.
+  - The OnionHop **GUI AppImage** alone is *not* enough — there's no remote‑control API; use the **CLI** package. (You can still install the GUI separately.)
+- **Network access** for OnionHop to fetch Tor/transports (`deps`) and (optionally) bridges. `ca-certificates`, glibc ≥ 2.35 (SteamOS has it).
+- **SteamOS notes**: in Gaming Mode there's no desktop proxy; apps that ignore system proxy need **TUN mode** (root; firewall may need `ufw`/`firewalld` allow on `OnionHop` interface) or per‑app SOCKS (`127.0.0.1:9050`, "proxy DNS when using SOCKS5" for `.onion`). Steam itself has proxy settings. OnionHop `tor-only` is **Windows‑only**; kill‑switch in OnionHop V3 isn't exposed by its CLI, so this plugin can't toggle it.
+
+---
+
+## Install OnionHop CLI on the Deck (Desktop Mode, once)
+
+```bash
+# Steam Deck (x86_64); pick the exact asset name from the releases page
+cd ~/Applications || mkdir -p ~/Applications && cd ~/Applications
+curl -L -o OnionHopCLI.tar.gz \
+  https://github.com/center2055/OnionHop/releases/download/v3.12/OnionHopCLI-3.12-linux-x64.tar.gz   # check releases/latest for a newer version
+mkdir -p onionhop-cli && tar -xzf OnionHopCLI.tar.gz -C onionhop-cli
+chmod +x onionhop-cli/OnionHopV3.Cli
+# fetch Tor + transports once:
+~/Applications/onionhop-cli/OnionHopV3.Cli deps
+```
+
+…or just install **Decky** + this plugin and press **Install / update OnionHop CLI**.
+
+---
+
+## Build this plugin
+
+```bash
+cd Oniondeck-plugin
+npm install
+npm run build           # -> dist/index.js   (also: npm run typecheck)
+python3 tests/test_manager.py      # hardware-free backend smoke tests (see tests/README.md)
+# or:
+./package-plugin.sh OnionDeck.zip   # builds + zips a Decky-installable plugin
+```
+
+## Install this plugin in Decky
+
+- **Zip:** copy `OnionDeck.zip` to the Deck → Decky → *Developer/Plugin* → *Install plugin from zip*.
+- **Manual:** put the plugin folder at `/home/deck/homebrew/plugins/OnionDeck/` containing `plugin.json`, `main.py`, `package.json`, `dist/index.js`, `py_modules/`, `LICENSE`, `README.md`. Restart Decky / reload plugins.
+- Then open **Gaming Mode → Quick Access (…) → Decky → OnionDeck**.
+
+---
+
+## How it works (honest design)
+
+1. **Python backend** (`main.py`, Decky `Plugin`): spawns `OnionHopV3.Cli` with **no args** (interactive REPL), own process group, a **private XDG sandbox**, `stdin` pipes; sends `json on`, `logs off`, then one command per line (`connect …`, `disconnect`, `newnym`, `exit-country`, `proxy on|off`, `snowflake start|stop|status`, `scan`, `update-bridges`, `deps`, `status`, `version`, `snowflake …`). Command completion is detected by OnionHop's REPL prompt; a global lock serializes commands.
+2. **Real `connect`** maps settings to OnionHop V3 CLI flags, verified against OnionHop `ParseConnectRequest`:
+   `--smart on|off --mode proxy|tun [--tun-core … --tun-stack … | --proxy-scope …] --engine auto|classic|arti|artihop --bridges on|off --bridge-type … --bridge-source … [--sni …] --exit … --entry … [--exit-fingerprint …] --dns … --onion-dns-proxy on|off --snowflake-amp on|off [--lan on [--lan-interface …]]`.
+3. **Independent truth** (not just trusting CLI text):
+   - **SOCKS5 probe** (greeting) + optional **SOCKS5 CONNECT** with remote DNS to `check.torproject.org:443`.
+   - **Tor control port**, cookie auth, from `<sandbox>/OnionHop/tor-data/control_port.txt` + `control_auth_cookie`: `GETINFO version`, `status/bootstrap-phase` (`PROGRESS=`), `traffic/read`, `traffic/written`, `net/listeners/socks`; `SIGNAL NEWNYM` fallback. *(Only the **classic** Tor engine exposes OnionHop's Tor‑compatible control port; Arti/ArtiHop may not.)*
+   - **`connected`** is reported **only** if SOCKS actually answers **and** OnionHop reports connected (or Tor control says so). Otherwise it's honestly `false`.
+4. **Clean shutdown**: `_unload` sends `disconnect`, SIGTERM (OnionHop stops Tor/sing‑box cleanly), then kills the process group. Same on plugin uninstall. Second SIGTERM to OnionHop forces exit (its own behavior).
+5. **Output parsing is best‑effort only**; probes are authoritative. OnionHop version/build differences degrade gracefully (fields become `null`, not fake values).
+
+Backend API (all async, callable from TS `callable<…>("name")`): `get_status`, `get_settings`, `update_settings`, `set_setting`, `get_onionhop_info`, `detect_cli`, `set_cli_path`, `connect`, `disconnect`, `restart`, `new_identity`, `set_exit_country`, `set_system_proxy`, `set_mode`, `set_engine`, `snowflake_start`, `snowflake_stop`, `snowflake_status`, `scan_bridges`, `update_bridges`, `ensure_deps`, `install_onionhop`, `test_tor_connection`, `get_logs`, `clear_logs`, `run_cli_command`. Events: `oniondeck_status`, `oniondeck_log`.
+
+---
+
+## Steam Deck Gaming Mode usage tips
+
+- **Proxy mode + Steam proxy**: set Steam → Settings → Network → Proxy to `SOCKS5 127.0.0.1:9050`; or per‑game. `.onion` needs remote DNS. Local‑only scope avoids OnionHop touching system proxy.
+- **TUN mode**: full system routing; needs **root** (Decky backend has it) + sing‑box/Xray + network firewall permitting; **kills games' UDP** risk, anti‑cheat may break. On SteamOS, TUN + Steam interactions aren't guaranteed; test. `gVisor` stack is the Linux default. See OnionHop README "TUN/VPN Mode".
+- **Controllers**: everything is on‑screen buttons/toggles in the Decky panel; no terminal needed in Gaming Mode.
+- **Privacy**: New Identity ≠ new Steam login; Tor exit IP changes don't make games anonymous.
+
+---
+
+## Not done / honest limits
+
+- **Not tested on physical Steam Deck hardware** in this build; verified: TS typechecks + `rollup` build; Python `py_compile`; async manager + Tor‑control + SOCKS5 + plugin lifecycle tested locally against a **fake CLI** and a **fake Tor control server**; `build_connect_args` unit‑tested. **No real OnionHop V3 + Tor run was performed here** (no .NET 9 / SteamOS in this environment). Real behavior depends on your OnionHop V3 version.
+- We can't expose OnionHop features its CLI doesn't expose (e.g. **kill switch**, **tor‑only** (Windows‑only), custom bridge *lines* editing is via OnionHop's own saved settings/CLI `scan --use`; `CustomBridges` come from OnionHop's settings file, not this UI; **Arti** NEWNYM unsupported by OnionHop; relay browser; bridge‑scanner `--use` apply; hybrid split‑tunneling; snowflake‑proxy NAT details beyond CLI text). Use `run_cli_command`.
+- OnionHop **GUI** isn't controlled; only `OnionHopV3.Cli`. Auto‑download picks `OnionHopCLI-*-linux-x64.tar.gz`/`linux-arm64`; if release asset naming changes, set the CLI path manually.
+- System proxy in Gaming Mode depends on SteamOS; `local` + TUN are recommended.
+- No telemetry; no secrets stored by this plugin.
+
+---
+
+## License
+
+OnionDeck is GPL‑3.0‑or‑later (see `LICENSE`). OnionHop is a separate GPL‑3.0 work by its own authors (`github.com/center2055/OnionHop`); Tor, sing‑box, Xray, pluggable transports, etc. remain under their own licenses. Decky Loader is BSD‑3‑Clause; `@decky/*` packages and `react-icons` are under their own licenses.

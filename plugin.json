@@ -1,0 +1,10 @@
+{
+  "name": "OnionDeck",
+  "author": "OnionDeck contributors",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["network", "tor", "privacy", "steamos"],
+    "description": "Control OnionHop (route Steam Deck traffic through Tor) from Gaming Mode."
+  }
+}

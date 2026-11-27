@@ -1,0 +1,1305 @@
+"""
+OnionDeck — Decky Loader plugin to control OnionHop (Tor routing) on Steam Deck.
+
+The plugin runs OnionHop's headless command-line interface
+(``OnionHopV3.Cli``) as a long-lived child process, keeps it in interactive
+mode, and drives it by sending commands on stdin (connect / disconnect /
+newnym / ...).  Independently of scraping the CLI's human-readable output it
+*probes* the truth:
+
+* is the SOCKS port accepting connections?
+* does a SOCKS5 greeting succeed?
+* what does Tor's control port report (bootstrap, listeners, traffic)?
+
+Everything the frontend needs is exposed as async methods on ``Plugin`` plus a
+periodic ``oniondeck_status`` event.  No state is hidden from the user.
+
+OnionHop is a separate GPL-3.0 program by its own authors; this plugin only
+launches and talks to it.  See README.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+from typing import Any, Dict, List, Optional, Tuple
+
+import decky  # provided by Decky Loader
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+PLUGIN_NAME = "OnionDeck"
+
+# OnionHop V3 headless CLI binary names we look for (Linux). The CLI ships in
+# the "OnionHopCLI-<version>-linux-x64.tar.gz" release package as OnionHopV3.Cli.
+CLI_BINARY_NAMES = (
+    "OnionHopV3.Cli",
+    "OnionHopV3.Cli.exe",
+    "onionhop-v3-cli",
+    "onionhop-cli",
+    "OnionHopCLI",
+)
+
+# Common install locations on SteamOS / Steam Deck.
+CLI_SEARCH_DIRS = (
+    "/opt/onionhop",
+    "/opt/onionhop-cli",
+    "/opt/OnionHopCLI",
+    "~/Applications",
+    "~/.local/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "~/.local/share/OnionHopCLI",
+)
+
+ONIONHOP_GITHUB_LATEST = "https://api.github.com/repos/center2055/OnionHop/releases/latest"
+
+DEFAULT_SOCKS_PORT = 9050
+DEFAULT_HTTP_PORT = 9080
+
+# Tor control protocol file names inside the Tor data directory.
+CONTROL_PORT_FILE = "control_port.txt"
+CONTROL_COOKIE_FILE = "control_auth_cookie"
+
+STATUS_EVENT = "oniondeck_status"
+LOG_EVENT = "oniondeck_log"
+
+POLL_INTERVAL_SECONDS = 3.0
+
+# The interactive REPL prints "onionhop> " (or "onionhop [connected]> ") with no
+# trailing newline and blocks for input; we use it as the command-done marker.
+PROMPT_TOKEN_RE = re.compile(r"onionhop(?:\s\[connected\])?>\s")
+PROMPT_END_RE = re.compile(r"onionhop(?:\s\[connected\])?>\s*\Z")
+PROMPT_STRIP_RE = re.compile(r"^onionhop(?:\s\[connected\])?>\s*")
+
+# Scraping (best effort; never relied on alone — see probes).
+SOCKS_RE = re.compile(r"SOCKS\s+127\.0\.0\.1:(\d+)")
+HTTP_RE = re.compile(r"HTTP\s+127\.0\.0\.1:(\d+)")
+CONNECTED_RE = re.compile(r"Connected via\b.*SOCKS\s+127\.0\.0\.1:(\d+)")
+EXIT_IP_RE = re.compile(r"Tor exit IP:\s*([0-9a-fA-F.:]+)")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+ENGINES = ("auto", "classic", "arti", "artihop")
+BRIDGE_TYPES = (
+    "automatic",
+    "obfs4",
+    "snowflake",
+    "webtunnel",
+    "conjure",
+    "meek-azure",
+    "dnstt",
+    "vanilla",
+    "custom",
+)
+BRIDGE_SOURCES = ("auto", "online", "collector", "offline", "custom")
+PROXY_SCOPES = ("local", "socks", "system")
+MODES = ("proxy", "tun")
+DNS_PROVIDERS = (
+    "auto",
+    "cloudflare",
+    "quad9",
+    "adguard",
+    "mullvad",
+    "opendns",
+    "google",
+    "custom",
+)
+TUN_STACKS = ("gvisor", "mixed", "system")
+TUN_CORES = ("sing-box", "xray")
+
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    "cli_path": "",                 # explicit path to OnionHopV3.Cli; "" = autodetect
+    "mode": "proxy",                # proxy | tun
+    "proxy_scope": "local",         # local | socks | system   (proxy mode)
+    "engine": "auto",               # auto | classic | arti | artihop
+    "smart_connect": True,
+    "bridges": False,
+    "bridge_type": "automatic",
+    "bridge_source": "auto",
+    "sni": "",                      # comma-separated fronts for snowflake/meek/webtunnel
+    "exit_country": "auto",
+    "entry_country": "auto",
+    "exit_fingerprint": "",
+    "dns": "auto",
+    "onion_dns_proxy": False,
+    "snowflake_amp": False,
+    "tun_core": "sing-box",
+    "tun_stack": "gvisor",
+    "lan": False,
+    "lan_interface": "",
+    "verify_tor": True,             # probe SOCKS + Tor control port independently
+}
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+
+def _onoff(value: Any) -> str:
+    return "on" if _as_bool(value) else "off"
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "on", "yes", "y")
+    return bool(value)
+
+
+def _clean_cc(value: Any) -> str:
+    s = str(value or "").strip().lower()
+    if s in ("", "auto", "automatic", "any", "*", "none"):
+        return "auto"
+    return s
+
+
+def _expand(p: str) -> str:
+    return os.path.abspath(os.path.expanduser(os.path.expandvars(p)))
+
+
+def _strip_ansi(s: str) -> str:
+    return ANSI_RE.sub("", s)
+
+
+def _log(msg: str) -> None:
+    try:
+        decky.logger.info(msg)
+    except Exception:
+        print(msg, file=sys.stderr)
+
+
+def _safe(settings: Dict[str, Any], key: str, default: Any) -> Any:
+    value = settings.get(key, default)
+    return default if value is None else value
+
+
+def _norm_newlines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+# ---------------------------------------------------------------------------
+# Connect-command construction (pure, unit-testable)
+# ---------------------------------------------------------------------------
+
+
+def build_connect_args(settings: Dict[str, Any], overrides: Optional[Dict[str, Any]] = None) -> List[str]:
+    s: Dict[str, Any] = dict(DEFAULT_SETTINGS)
+    s.update(settings or {})
+    if overrides:
+        s.update(overrides)
+
+    mode = "tun" if str(_safe(s, "mode", "proxy")).lower() == "tun" else "proxy"
+    engine = str(_safe(s, "engine", "auto")).lower()
+    if engine not in ENGINES:
+        engine = "auto"
+    proxy_scope = str(_safe(s, "proxy_scope", "local")).lower()
+    if proxy_scope not in PROXY_SCOPES:
+        proxy_scope = "local"
+    bridge_type = str(_safe(s, "bridge_type", "automatic")).lower()
+    if bridge_type not in BRIDGE_TYPES:
+        bridge_type = "automatic"
+    bridge_source = str(_safe(s, "bridge_source", "auto")).lower()
+    if bridge_source not in BRIDGE_SOURCES:
+        bridge_source = "auto"
+    dns = str(_safe(s, "dns", "auto")).lower()
+    if dns not in DNS_PROVIDERS:
+        dns = "auto"
+    tun_stack = str(_safe(s, "tun_stack", "gvisor")).lower()
+    if tun_stack not in TUN_STACKS:
+        tun_stack = "gvisor"
+    tun_core = str(_safe(s, "tun_core", "sing-box")).lower()
+    if tun_core not in TUN_CORES:
+        tun_core = "sing-box"
+
+    args: List[str] = ["connect"]
+    args += ["--smart", _onoff(_as_bool(_safe(s, "smart_connect", True)))]
+    args += ["--mode", mode]
+    if mode == "tun":
+        args += ["--tun-core", tun_core]
+        args += ["--tun-stack", tun_stack]
+    else:
+        args += ["--proxy-scope", proxy_scope]
+    args += ["--engine", engine]
+    args += ["--bridges", _onoff(_as_bool(_safe(s, "bridges", False)))]
+    args += ["--bridge-type", bridge_type]
+    args += ["--bridge-source", bridge_source]
+    sni = str(_safe(s, "sni", "")).strip()
+    if sni:
+        args += ["--sni", sni]
+    args += ["--exit", _clean_cc(_safe(s, "exit_country", "auto"))]
+    args += ["--entry", _clean_cc(_safe(s, "entry_country", "auto"))]
+    fp = str(_safe(s, "exit_fingerprint", "")).strip().lstrip("$").replace(" ", "")
+    if fp:
+        args += ["--exit-fingerprint", fp]
+    args += ["--dns", dns]
+    args += ["--onion-dns-proxy", _onoff(_as_bool(_safe(s, "onion_dns_proxy", False)))]
+    args += ["--snowflake-amp", _onoff(_as_bool(_safe(s, "snowflake_amp", False)))]
+    if _as_bool(_safe(s, "lan", False)):
+        args += ["--lan", "on"]
+        iface = str(_safe(s, "lan_interface", "")).strip()
+        if iface:
+            args += ["--lan-interface", iface]
+    return args
+
+
+# ---------------------------------------------------------------------------
+# Tor control helpers
+# ---------------------------------------------------------------------------
+
+
+def _getinfo_value(replies: List[str], key: str) -> Optional[str]:
+    prefix = key + "="
+    for line in replies:
+        for tag in ("250-", "250+", "250 "):
+            if line.startswith(tag + prefix):
+                return line[len(tag) + len(prefix):].strip()
+    return None
+
+
+def _as_int(v: Optional[str]) -> Optional[int]:
+    try:
+        return int(str(v).strip())
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# OnionHopManager
+# ---------------------------------------------------------------------------
+
+
+class OnionHopManager:
+    """Owns the OnionHopV3.Cli child process and exposes truthful status."""
+
+    def __init__(self) -> None:
+        self.proc: Optional[asyncio.subprocess.Process] = None
+        self.cmd_lock = asyncio.Lock()
+        self.cli_path: Optional[str] = None
+
+        self.output: collections.deque = collections.deque(maxlen=400)   # recent lines
+        self.logs: collections.deque = collections.deque(maxlen=400)
+        self._linebuf = ""                 # incomplete trailing line
+        self._last_json: Optional[Dict[str, Any]] = None
+
+        self.socks_port = DEFAULT_SOCKS_PORT
+        self.http_port: Optional[int] = DEFAULT_HTTP_PORT
+        self.exit_ip: Optional[str] = None
+
+        self.cli_connected = False         # scraped from CLI output/JSON
+        self._connecting = False
+        self.scraped_status: Optional[str] = None
+        self.system_proxy: Optional[bool] = None
+        self.last_connect_output: List[str] = []
+
+        self._base_data_dir: Optional[str] = None
+        self.status: Dict[str, Any] = self._empty_status()
+
+    # ---- status -----------------------------------------------------------
+
+    def _empty_status(self) -> Dict[str, Any]:
+        return {
+            "cli_found": False,
+            "cli_path": None,
+            "cli_running": False,
+            "cli_version": None,
+            "connected": False,
+            "connecting": False,
+            "connection_status": "Disconnected",
+            "status_message": "",
+            "ip": None,
+            "socks": f"127.0.0.1:{DEFAULT_SOCKS_PORT}",
+            "socks_open": False,
+            "http": f"127.0.0.1:{DEFAULT_HTTP_PORT}",
+            "http_open": False,
+            "mode": "proxy",
+            "engine": "auto",
+            "tor_engine": None,
+            # independent probes:
+            "tor_control_available": False,
+            "tor_control_error": None,
+            "tor_bootstrap": None,        # e.g. 100 when bootstrapped
+            "tor_bootstrap_summary": None,
+            "tor_version": None,
+            "bytes_read": None,
+            "bytes_written": None,
+            "tor_listeners_socks": None,
+            "lan": False,
+            "system_proxy": None,
+            "checked_at": None,
+        }
+
+    # ---- discovery --------------------------------------------------------
+
+    def find_cli(self, configured: str = "") -> Optional[str]:
+        candidates: List[str] = []
+        if configured:
+            candidates.append(_expand(configured))
+        env = os.environ.get("ONIONHOP_CLI") or os.environ.get("ONIONHOP_CLI_PATH")
+        if env:
+            candidates.append(_expand(env))
+        for name in CLI_BINARY_NAMES:
+            found = shutil.which(name)
+            if found:
+                candidates.append(found)
+        for d in CLI_SEARCH_DIRS:
+            base = _expand(d)
+            for name in CLI_BINARY_NAMES:
+                candidates.append(os.path.join(base, name))
+        managed = os.path.join(self.runtime_dir(), "onionhop-cli")
+        if os.path.isdir(managed):
+            for root, _dirs, files in os.walk(managed):
+                for name in CLI_BINARY_NAMES:
+                    if name in files:
+                        candidates.append(os.path.join(root, name))
+        try:
+            plugin_dir = decky.DECKY_PLUGIN_DIR
+            for root, _dirs, files in os.walk(plugin_dir):
+                if "node_modules" in root:
+                    continue
+                for name in CLI_BINARY_NAMES:
+                    if name in files:
+                        candidates.append(os.path.join(root, name))
+        except Exception:
+            pass
+        for cand in candidates:
+            try:
+                if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                    return cand
+            except Exception:
+                continue
+        return None
+
+    def runtime_dir(self) -> str:
+        try:
+            d = decky.DECKY_PLUGIN_RUNTIME_DIR
+        except Exception:
+            d = tempfile.gettempdir()
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def settings_dir(self) -> str:
+        try:
+            d = decky.DECKY_PLUGIN_SETTINGS_DIR
+        except Exception:
+            d = os.path.join(tempfile.gettempdir(), "oniondeck-settings")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def user_home(self) -> str:
+        for attr in ("DECKY_USER_HOME", "HOME"):
+            try:
+                v = getattr(decky, attr)
+                if v:
+                    return v
+            except Exception:
+                pass
+        return os.path.expanduser("~")
+
+    # ---- OnionHop private instance dirs ----------------------------------
+
+    def onionhop_env(self) -> Dict[str, str]:
+        """A private XDG sandbox so we never collide with a GUI OnionHop."""
+        root = os.path.join(self.runtime_dir(), "onionhop")
+        data = os.path.join(root, "data")
+        config = os.path.join(root, "config")
+        home = os.path.join(root, "home")
+        cache = os.path.join(root, "cache")
+        for d in (data, config, home, cache):
+            os.makedirs(d, exist_ok=True)
+        env = os.environ.copy()
+        env["HOME"] = self.user_home()
+        env["XDG_DATA_HOME"] = data
+        env["XDG_CONFIG_HOME"] = config
+        env["XDG_CACHE_HOME"] = cache
+        env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
+        env["DOTNET_NOLOGO"] = "1"
+        env["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1"
+        # No ANSI colour codes around the "onionhop> " prompt when stdout is a pipe.
+        env["NO_COLOR"] = "1"
+        env["FORCE_COLOR"] = "0"
+        env["DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION"] = "0"
+        self._base_data_dir = os.path.join(data, "OnionHop")   # OnionHop appends "OnionHop"
+        return env
+
+    def tor_data_dir(self) -> str:
+        if not self._base_data_dir:
+            self._base_data_dir = os.path.join(self.runtime_dir(), "onionhop", "data", "OnionHop")
+        return os.path.join(self._base_data_dir, "tor-data")
+
+    # ---- process lifecycle ------------------------------------------------
+
+    def is_running(self) -> bool:
+        return self.proc is not None and self.proc.returncode is None
+
+    async def start_cli(self, cli_path: str) -> None:
+        if self.is_running():
+            return
+        env = self.onionhop_env()
+        _log(f"starting {cli_path}")
+        self.proc = await asyncio.create_subprocess_exec(
+            cli_path,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=env,
+            cwd=self.runtime_dir(),
+            start_new_session=True,    # own process group so we can clean up Tor/sing-box children
+        )
+        self.cli_path = cli_path
+        self._linebuf = ""
+        try:
+            await self._read_initial_prompt(timeout=10.0)   # consume banner + first idle prompt
+        except Exception as e:
+            _log(f"initial prompt failed: {e}")
+        try:
+            await self._run_cli_command("json on", timeout=10.0)
+        except Exception as e:
+            _log(f"json on failed: {e}")
+        try:
+            await self._run_cli_command("logs off", timeout=8.0)
+        except Exception as e:
+            _log(f"logs off failed: {e}")
+
+    async def stop_cli(self) -> None:
+        proc = self.proc
+        if proc is None:
+            return
+        try:
+            await self._run_cli_command("disconnect", timeout=15.0)
+        except Exception:
+            pass
+        try:
+            if proc.returncode is None:
+                proc.terminate()      # SIGTERM; OnionHop disconnects Tor cleanly
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=8)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+        except ProcessLookupError:
+            pass
+        # kill any leftover grandchildren (tor / sing-box) in our process group
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except Exception:
+            pass
+        self.proc = None
+        self.cli_connected = False
+
+    # ---- output parsing ---------------------------------------------------
+
+    def _feed_lines(self, text: str) -> None:
+        text = _norm_newlines(text)
+        self._linebuf += text
+        while "\n" in self._linebuf:
+            line, self._linebuf = self._linebuf.split("\n", 1)
+            self._handle_line(line)
+
+    def _handle_line(self, line: str) -> None:
+        clean = PROMPT_STRIP_RE.sub("", _strip_ansi(line)).strip()
+        if not clean:
+            return
+        self.output.append(clean)
+        self.logs.append(clean)
+
+        m = SOCKS_RE.search(clean)
+        if m:
+            self.socks_port = int(m.group(1))
+        m = HTTP_RE.search(clean)
+        if m:
+            self.http_port = int(m.group(1))
+        m = EXIT_IP_RE.search(clean)
+        if m:
+            self.exit_ip = m.group(1)
+        m = CONNECTED_RE.search(clean)
+        if m:
+            self.socks_port = int(m.group(1))
+            self.cli_connected = True
+
+        if clean.startswith("{") and clean.endswith("}"):
+            try:
+                data = json.loads(clean)
+                if isinstance(data, dict):
+                    self._last_json = data
+                    if "connected" in data:
+                        self.cli_connected = bool(data.get("connected"))
+                        self.scraped_status = data.get("status")
+                        ip = data.get("ip")
+                        if ip and ip not in ("--", ""):
+                            self.exit_ip = ip
+                        if isinstance(data.get("socks"), int):
+                            self.socks_port = data["socks"]
+            except Exception:
+                pass
+
+        m = re.search(r"System proxy\s*:?\s*(ON|off)", clean, re.IGNORECASE)
+        if m:
+            self.system_proxy = m.group(1).upper() == "ON"
+
+        if "Connection failed" in clean or "did not connect" in clean:
+            self.cli_connected = False
+        if clean.startswith("✓ Connected") or clean.startswith("Connected via"):
+            self.cli_connected = True
+        if re.match(r"^[•*]?\s*disconnected", clean, re.IGNORECASE) or clean.lower() in ("disconnected", "disconnected."):
+            self.cli_connected = False
+
+    # ---- command channel --------------------------------------------------
+
+    async def _send(self, command: str) -> None:
+        proc = self.proc
+        if proc is None or proc.stdin is None or proc.returncode is not None:
+            raise RuntimeError("OnionHop CLI is not running")
+        proc.stdin.write((command + "\n").encode("utf-8"))
+        await proc.stdin.drain()
+
+    async def _read_until_prompt(self, timeout: float) -> str:
+        """
+        Read raw output until the REPL prints its prompt at end-of-stream.
+
+        The REPL prints an idle prompt before reading our line and another after
+        the command finishes; we only stop on a prompt that follows some output
+        (a newline) *and* sits at the very end, so the idle one can't trigger us.
+        """
+        assert self.proc and self.proc.stdout
+        reader = self.proc.stdout
+        work = ""
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise asyncio.TimeoutError("timed out waiting for OnionHop CLI prompt")
+            try:
+                chunk = await asyncio.wait_for(reader.read(4096), remaining)
+            except asyncio.TimeoutError:
+                raise asyncio.TimeoutError("timed out waiting for OnionHop CLI prompt")
+            if not chunk:   # EOF
+                if not self.is_running():
+                    raise RuntimeError("OnionHop CLI exited unexpectedly")
+                await asyncio.sleep(0.02)
+                continue
+            work += _norm_newlines(chunk.decode("utf-8", errors="replace"))
+            if self._command_finished(work):
+                return work
+
+    @staticmethod
+    def _command_finished(work: str) -> bool:
+        # post-command prompt at end-of-stream AND some output (newline) produced
+        return bool(PROMPT_END_RE.search(work) and "\n" in work)
+
+    async def _read_initial_prompt(self, timeout: float) -> str:
+        """Consume banner + first idle prompt (no output-newline requirement)."""
+        assert self.proc and self.proc.stdout
+        reader = self.proc.stdout
+        work = ""
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise asyncio.TimeoutError("timed out waiting for OnionHop CLI prompt")
+            chunk = await asyncio.wait_for(reader.read(4096), remaining)
+            if not chunk:
+                if not self.is_running():
+                    raise RuntimeError("OnionHop CLI exited unexpectedly")
+                await asyncio.sleep(0.02)
+                continue
+            work += _norm_newlines(chunk.decode("utf-8", errors="replace"))
+            if PROMPT_END_RE.search(work):
+                self._feed_lines(PROMPT_END_RE.sub("", work))
+                return work
+
+    async def _run_cli_command(self, command: str, timeout: float = 60.0) -> List[str]:
+        """Send one interactive command; return lines it produced."""
+        async with self.cmd_lock:
+            before = len(self.output)
+            await self._send(command)
+            body = await self._read_until_prompt(timeout)
+            body = PROMPT_END_RE.sub("", body)
+            self._feed_lines(body)
+            return list(self.output)[before:]
+
+    # ---- probes -----------------------------------------------------------
+
+    async def _tcp_open(self, host: str, port: int, timeout: float = 0.6) -> bool:
+        try:
+            _reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return True
+        except Exception:
+            return False
+
+    async def socks5_check(self, port: int, host: str = "127.0.0.1", timeout: float = 2.0) -> bool:
+        """True if a SOCKS5 server answers the greeting."""
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+            try:
+                writer.write(b"\x05\x01\x00")
+                await writer.drain()
+                resp = await asyncio.wait_for(reader.readexactly(2), timeout)
+                return resp == b"\x05\x00"
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+        except Exception:
+            return False
+
+    async def socks5_connect_check(
+        self, port: int, dest_host: str = "check.torproject.org", dest_port: int = 443, timeout: float = 8.0
+    ) -> bool:
+        """True if SOCKS5 CONNECT (remote DNS) succeeds => a working Tor circuit."""
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), timeout)
+            try:
+                writer.write(b"\x05\x01\x00")
+                await writer.drain()
+                if await asyncio.wait_for(reader.readexactly(2), timeout) != b"\x05\x00":
+                    return False
+                host_b = dest_host.encode("idna")
+                writer.write(b"\x05\x01\x00\x03" + bytes([len(host_b)]) + host_b + dest_port.to_bytes(2, "big"))
+                await writer.drain()
+                head = await asyncio.wait_for(reader.readexactly(4), timeout)
+                if head[1] != 0x00:
+                    return False
+                atyp = head[3]
+                if atyp == 0x01:
+                    await asyncio.wait_for(reader.readexactly(4), timeout)
+                elif atyp == 0x03:
+                    ln = (await asyncio.wait_for(reader.readexactly(1), timeout))[0]
+                    await asyncio.wait_for(reader.readexactly(ln), timeout)
+                elif atyp == 0x04:
+                    await asyncio.wait_for(reader.readexactly(16), timeout)
+                await asyncio.wait_for(reader.readexactly(2), timeout)
+                return True
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+        except Exception:
+            return False
+
+    async def tor_control(self, commands: List[str], timeout: float = 4.0) -> List[str]:
+        """Minimal Tor control-port client with cookie auth. Returns reply lines."""
+        data_dir = self.tor_data_dir()
+        port = self._read_control_port(os.path.join(data_dir, CONTROL_PORT_FILE))
+        if not port:
+            raise RuntimeError("no Tor control port (not connected / classic engine not active)")
+        cookie_hex = self._read_cookie_hex(os.path.join(data_dir, CONTROL_COOKIE_FILE))
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(port[0], port[1]), timeout)
+        try:
+            writer.write(("AUTHENTICATE " + cookie_hex + "\r\n").encode("utf-8"))
+            await writer.drain()
+            reply = await asyncio.wait_for(reader.readline(), timeout)
+            if not reply.startswith(b"250"):
+                raise RuntimeError("Tor control authentication failed: " + reply.decode(errors="replace").strip())
+            replies: List[str] = []
+            for cmd in commands:
+                writer.write((cmd + "\r\n").encode("utf-8"))
+                await writer.drain()
+                while True:
+                    line_b = await asyncio.wait_for(reader.readline(), timeout)
+                    if not line_b:
+                        break
+                    line = line_b.decode("utf-8", errors="replace").rstrip("\r\n")
+                    replies.append(line)
+                    if re.match(r"^\d{3} ", line):
+                        break
+            writer.write(b"QUIT\r\n")
+            await writer.drain()
+            return replies
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    def _read_control_port(self, path: str) -> Optional[Tuple[str, int]]:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read().strip()
+            m = re.search(r"PORT=([0-9.]+):(\d+)", content)
+            if m:
+                return (m.group(1), int(m.group(2)))
+            m = re.search(r"(\d+)", content)
+            if m:
+                return ("127.0.0.1", int(m.group(1)))
+        except Exception:
+            return None
+        return None
+
+    def _read_cookie_hex(self, path: str) -> str:
+        try:
+            with open(path, "rb") as f:
+                return f.read().hex()
+        except Exception:
+            return ""
+
+    async def tor_info(self) -> Dict[str, Any]:
+        info: Dict[str, Any] = {"tor_control_available": False, "tor_control_error": None}
+        try:
+            version_replies = await self.tor_control(["GETINFO version"])
+            info["tor_control_available"] = True
+            info["tor_version"] = _getinfo_value(version_replies, "version")
+            boot_replies = await self.tor_control(["GETINFO status/bootstrap-phase"])
+            phase = _getinfo_value(boot_replies, "status/bootstrap-phase") or ""
+            info["tor_bootstrap_summary"] = phase
+            m = re.search(r"PROGRESS=(\d+)", phase)
+            info["tor_bootstrap"] = int(m.group(1)) if m else None
+            traffic = await self.tor_control(["GETINFO traffic/read", "GETINFO traffic/written"])
+            info["bytes_read"] = _as_int(_getinfo_value(traffic, "traffic/read"))
+            info["bytes_written"] = _as_int(_getinfo_value(traffic, "traffic/written"))
+            listeners = await self.tor_control(["GETINFO net/listeners/socks"])
+            info["tor_listeners_socks"] = _getinfo_value(listeners, "net/listeners/socks")
+        except Exception as e:
+            info["tor_control_error"] = str(e)
+        return info
+
+    # ---- status assembly --------------------------------------------------
+
+    async def refresh_status(self, settings: Dict[str, Any], poll_cli: bool = True) -> Dict[str, Any]:
+        if self.is_running() and poll_cli:
+            try:
+                await self._run_cli_command("status", timeout=15.0)
+            except Exception as e:
+                _log(f"status poll failed: {e}")
+
+        socks_open = await self.socks5_check(self.socks_port)
+        http_open = await self._tcp_open("127.0.0.1", self.http_port or DEFAULT_HTTP_PORT, 0.5) if self.http_port else False
+        verify_tor = _as_bool(_safe(settings, "verify_tor", True))
+        tor = await self.tor_info() if verify_tor else {}
+
+        cli_says_connected = bool(self.cli_connected)
+        # Truthful "connected": Tor SOCKS actually answers AND OnionHop reports connected.
+        connected = bool(socks_open) and bool(cli_says_connected or tor.get("tor_control_available"))
+        scraped = self.scraped_status or ("Connected" if self.cli_connected else "Disconnected")
+
+        status = self._empty_status()
+        status.update({
+            "cli_found": self.cli_path is not None,
+            "cli_path": self.cli_path,
+            "cli_running": self.is_running(),
+            "connected": connected,
+            "connecting": bool(self._connecting) and not connected,
+            "connection_status": scraped,
+            "status_message": self.output[-1] if self.output else "",
+            "ip": self.exit_ip,
+            "socks": f"127.0.0.1:{self.socks_port}",
+            "socks_open": socks_open,
+            "http": f"127.0.0.1:{self.http_port}" if self.http_port else None,
+            "http_open": http_open,
+            "mode": _safe(settings, "mode", "proxy"),
+            "engine": _safe(settings, "engine", "auto"),
+            "system_proxy": self.system_proxy,
+            "checked_at": time.time(),
+        })
+        status.update(tor)
+        self.status = status
+        return status
+
+    # ---- OnionHop control commands ---------------------------------------
+
+    async def connect(self, settings: Dict[str, Any], overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        self._connecting = True
+        args = build_connect_args(settings, overrides)
+        command = " ".join(args)
+        _log("sending: " + command)
+        before = len(self.output)
+        try:
+            await self._run_cli_command(command, timeout=300.0)
+        finally:
+            self._connecting = False
+        tail = list(self.output)[before:]
+        self.last_connect_output = tail[-40:]
+        ok = self.cli_connected and await self.socks5_check(self.socks_port, timeout=3.0)
+        return {"ok": bool(ok), "connected": bool(ok), "output": tail[-40:], "socks": f"127.0.0.1:{self.socks_port}"}
+
+    async def disconnect(self) -> Dict[str, Any]:
+        try:
+            await self._run_cli_command("disconnect", timeout=30.0)
+        except Exception as e:
+            _log(f"disconnect command failed: {e}")
+        self.cli_connected = False
+        self._connecting = False
+        self.scraped_status = "Disconnected"
+        self._last_json = None
+        self.exit_ip = None
+        return {"ok": True}
+
+    async def new_identity(self) -> Dict[str, Any]:
+        before = len(self.output)
+        try:
+            await self._run_cli_command("newnym", timeout=30.0)
+            return {"ok": True, "output": list(self.output)[before:][-10:]}
+        except Exception as e:
+            try:
+                await self.tor_control(["SIGNAL NEWNYM"])
+                return {"ok": True, "output": ["SIGNAL NEWNYM via Tor control port"]}
+            except Exception as e2:
+                return {"ok": False, "error": f"{e}; fallback: {e2}"}
+
+    async def set_exit_country(self, cc: str) -> Dict[str, Any]:
+        cc_n = _clean_cc(cc)
+        before = len(self.output)
+        await self._run_cli_command(f"exit-country {cc_n}", timeout=60.0)
+        return {"ok": True, "country": cc_n, "output": list(self.output)[before:][-10:]}
+
+    async def set_system_proxy(self, enabled: bool) -> Dict[str, Any]:
+        before = len(self.output)
+        try:
+            await self._run_cli_command(f"proxy {_onoff(enabled)}", timeout=15.0)
+            self.system_proxy = _as_bool(enabled)
+            return {"ok": True, "enabled": self.system_proxy, "output": list(self.output)[before:][-10:]}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def snowflake_start(self, capacity: int = 0) -> Dict[str, Any]:
+        before = len(self.output)
+        cap = max(0, int(capacity or 0))
+        await self._run_cli_command(f"snowflake start {cap}", timeout=60.0)
+        return {"ok": True, "output": list(self.output)[before:][-15:]}
+
+    async def snowflake_stop(self) -> Dict[str, Any]:
+        before = len(self.output)
+        await self._run_cli_command("snowflake stop", timeout=30.0)
+        return {"ok": True, "output": list(self.output)[before:][-10:]}
+
+    async def snowflake_status(self) -> Dict[str, Any]:
+        before = len(self.output)
+        try:
+            await self._run_cli_command("snowflake status", timeout=15.0)
+            out = list(self.output)[before:]
+            running = any(re.search(r"running\s*:\s*true|serving\s*\(", l, re.IGNORECASE) for l in out)
+            return {"ok": True, "running": running, "output": out[-15:]}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def scan_bridges(self, bridge_type: str = "obfs4", count: int = 200) -> Dict[str, Any]:
+        before = len(self.output)
+        bt = bridge_type if bridge_type in BRIDGE_TYPES and bridge_type != "automatic" else "obfs4"
+        n = max(1, min(int(count or 200), 1000))
+        await self._run_cli_command(f"scan {bt} {n}", timeout=300.0)
+        return {"ok": True, "output": list(self.output)[before:][-60:]}
+
+    async def update_bridges(self) -> Dict[str, Any]:
+        before = len(self.output)
+        await self._run_cli_command("update-bridges", timeout=120.0)
+        return {"ok": True, "output": list(self.output)[before:][-30:]}
+
+    async def ensure_deps(self) -> Dict[str, Any]:
+        before = len(self.output)
+        await self._run_cli_command("deps", timeout=600.0)
+        out = list(self.output)[before:]
+        ok = any("Dependencies are ready" in l for l in out)
+        return {"ok": ok, "output": out[-30:]}
+
+    async def version(self) -> Optional[str]:
+        try:
+            before = len(self.output)
+            await self._run_cli_command("version", timeout=8.0)
+            for line in list(self.output)[before:]:
+                if "OnionHop CLI" in line:
+                    return line.strip()
+        except Exception:
+            pass
+        return None
+
+    async def install_onionhop(self) -> Dict[str, Any]:
+        """Download the official OnionHopCLI linux package from GitHub releases."""
+        return await asyncio.to_thread(_install_onionhop_blocking, self.runtime_dir())
+
+
+# ---------------------------------------------------------------------------
+# OnionHop CLI installer (blocking; runs in a thread)
+# ---------------------------------------------------------------------------
+
+
+def _detect_arch() -> str:
+    m = platform.machine().lower()
+    if m in ("aarch64", "arm64"):
+        return "arm64"
+    if m in ("x86_64", "amd64"):
+        return "x64"
+    return m or "x64"
+
+
+def _install_onionhop_blocking(runtime_dir: str) -> Dict[str, Any]:
+    target_dir = os.path.join(runtime_dir, "onionhop-cli")
+    os.makedirs(target_dir, exist_ok=True)
+    arch = _detect_arch()
+    try:
+        req = urllib.request.Request(
+            ONIONHOP_GITHUB_LATEST,
+            headers={"User-Agent": PLUGIN_NAME, "Accept": "application/vnd.github+json"},
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            release = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        return {"ok": False, "error": f"could not query GitHub releases: {e}"}
+
+    assets = release.get("assets") or []
+    want = f"linux-{arch}.tar.gz"
+    asset = None
+    for a in assets:
+        name = (a.get("name") or "")
+        if name.startswith("OnionHopCLI") and name.endswith(want):
+            asset = a
+            break
+    if asset is None:
+        for a in assets:
+            name = (a.get("name") or "").lower()
+            if "onionhopcli" in name and f"linux-{arch}" in name and name.endswith(".tar.gz"):
+                asset = a
+                break
+    if asset is None:
+        names = [a.get("name") for a in assets]
+        return {"ok": False, "error": f"no OnionHopCLI linux-{arch} asset in latest release", "assets": names}
+
+    url = asset.get("browser_download_url")
+    if not url:
+        return {"ok": False, "error": "asset has no download URL"}
+
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            archive = os.path.join(td, "onionhop-cli.tar.gz")
+            req = urllib.request.Request(url, headers={"User-Agent": PLUGIN_NAME})
+            with urllib.request.urlopen(req, timeout=300) as resp, open(archive, "wb") as f:
+                shutil.copyfileobj(resp, f)
+            with tarfile.open(archive, "r:gz") as tf:
+                tf.extractall(target_dir)
+    except Exception as e:
+        return {"ok": False, "error": f"download/extract failed: {e}"}
+
+    cli = None
+    for root, _dirs, files in os.walk(target_dir):
+        for name in CLI_BINARY_NAMES:
+            if name in files:
+                cli = os.path.join(root, name)
+                break
+        if cli:
+            break
+    if cli:
+        try:
+            os.chmod(cli, 0o755)
+        except Exception:
+            pass
+        try:
+            for root, _dirs, files in os.walk(os.path.dirname(cli)):
+                for f in files:
+                    p = os.path.join(root, f)
+                    if os.access(p, os.R_OK) and not os.access(p, os.X_OK):
+                        os.chmod(p, 0o755)
+        except Exception:
+            pass
+    return {"ok": bool(cli), "cli_path": cli, "version": release.get("tag_name"), "asset": asset.get("name")}
+
+
+# ---------------------------------------------------------------------------
+# Decky plugin
+# ---------------------------------------------------------------------------
+
+
+class Plugin:
+    def __init__(self) -> None:
+        self.manager = OnionHopManager()
+        self._settings: Dict[str, Any] = dict(DEFAULT_SETTINGS)
+        self._poll_task: Optional[asyncio.Task] = None
+        self._stopping = False
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
+
+    # ---- settings persistence --------------------------------------------
+
+    def _settings_file(self) -> str:
+        return os.path.join(self.manager.settings_dir(), "settings.json")
+
+    def _load_settings(self) -> Dict[str, Any]:
+        data = dict(DEFAULT_SETTINGS)
+        try:
+            with open(self._settings_file(), "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            if isinstance(saved, dict):
+                data.update(saved)
+        except Exception:
+            pass
+        return data
+
+    def _save_settings(self) -> None:
+        try:
+            tmp = self._settings_file() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._settings, f, indent=2, sort_keys=True)
+            os.replace(tmp, self._settings_file())
+        except Exception as e:
+            _log(f"could not save settings: {e}")
+
+    # ---- lifecycle --------------------------------------------------------
+
+    async def _main(self) -> None:
+        self._settings = self._load_settings()
+        self.loop = asyncio.get_running_loop()
+        _log(f"{PLUGIN_NAME} loaded; runtime={self.manager.runtime_dir()}")
+        self._poll_task = asyncio.create_task(self._poll_loop())
+        await self._emit_status(await self.manager.refresh_status(self._settings, poll_cli=False))
+
+    async def _unload(self) -> None:
+        self._stopping = True
+        if self._poll_task:
+            self._poll_task.cancel()
+            try:
+                await self._poll_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+        await self.manager.stop_cli()
+        _log(f"{PLUGIN_NAME} unloaded")
+
+    async def _uninstall(self) -> None:
+        await self._unload()
+
+    async def _migration(self) -> None:
+        pass
+
+    # ---- status polling ---------------------------------------------------
+
+    async def _poll_loop(self) -> None:
+        while not self._stopping:
+            try:
+                await asyncio.sleep(POLL_INTERVAL_SECONDS)
+                if self._stopping:
+                    break
+                status = await self.manager.refresh_status(self._settings, poll_cli=self.manager.is_running())
+                await self._emit_status(status)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                _log(f"poll error: {e}")
+
+    async def _emit_status(self, status: Dict[str, Any]) -> None:
+        try:
+            await decky.emit(STATUS_EVENT, status)
+        except Exception:
+            pass
+
+    # ---- helpers ----------------------------------------------------------
+
+    async def _ensure_cli_started(self) -> None:
+        if self.manager.is_running():
+            return
+        cli = self.manager.find_cli(str(_safe(self._settings, "cli_path", "")))
+        if not cli:
+            raise RuntimeError(
+                "OnionHop CLI (OnionHopV3.Cli) not found. Install OnionHop V3 Linux CLI, set its path, "
+                "or use 'Install OnionHop CLI' in the plugin."
+            )
+        await self.manager.start_cli(cli)
+
+    def _merged(self, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        merged = dict(self._settings)
+        if overrides:
+            merged.update(overrides)
+        return merged
+
+    # ---- public API (callable from the frontend) -------------------------
+
+    async def get_status(self) -> Dict[str, Any]:
+        if self.manager.status:
+            return self.manager.status
+        return await self.manager.refresh_status(self._settings, poll_cli=False)
+
+    async def get_settings(self) -> Dict[str, Any]:
+        return dict(self._settings)
+
+    async def update_settings(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        if isinstance(patch, dict):
+            for k, v in patch.items():
+                self._settings[k] = v
+            self._save_settings()
+        return dict(self._settings)
+
+    async def set_setting(self, key: str, value: Any) -> Dict[str, Any]:
+        self._settings[key] = value
+        self._save_settings()
+        return dict(self._settings)
+
+    async def get_onionhop_info(self) -> Dict[str, Any]:
+        configured = str(_safe(self._settings, "cli_path", ""))
+        cli = self.manager.find_cli(configured)
+        info: Dict[str, Any] = {
+            "plugin": PLUGIN_NAME,
+            "cli_found": bool(cli),
+            "cli_path": cli,
+            "configured_path": configured,
+            "cli_running": self.manager.is_running(),
+            "onionhop_data_dir": self.manager.tor_data_dir(),
+            "runtime_dir": self.manager.runtime_dir(),
+            "settings_dir": self.manager.settings_dir(),
+            "arch": _detect_arch(),
+            "user": getattr(decky, "USER", None),
+            "user_home": self.manager.user_home(),
+        }
+        if self.manager.is_running():
+            info["cli_version"] = await self.manager.version()
+        return info
+
+    async def detect_cli(self) -> Dict[str, Any]:
+        configured = str(_safe(self._settings, "cli_path", ""))
+        cli = self.manager.find_cli(configured)
+        return {"cli_found": bool(cli), "cli_path": cli}
+
+    async def set_cli_path(self, path: str) -> Dict[str, Any]:
+        self._settings["cli_path"] = path or ""
+        self._save_settings()
+        return await self.detect_cli()
+
+    async def connect(self, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        await self._ensure_cli_started()
+        merged = self._merged(overrides)
+        if overrides:
+            for k in (
+                "mode", "proxy_scope", "engine", "smart_connect", "bridges", "bridge_type",
+                "bridge_source", "sni", "exit_country", "entry_country", "dns", "onion_dns_proxy",
+                "snowflake_amp", "tun_core", "tun_stack", "lan", "lan_interface", "exit_fingerprint",
+            ):
+                if k in overrides:
+                    self._settings[k] = overrides[k]
+            self._save_settings()
+        result = await self.manager.connect(merged)
+        await self._emit_status(await self.manager.refresh_status(self._settings))
+        return result
+
+    async def disconnect(self) -> Dict[str, Any]:
+        if self.manager.is_running():
+            await self.manager.disconnect()
+        await self._emit_status(await self.manager.refresh_status(self._settings, poll_cli=False))
+        return {"ok": True}
+
+    async def restart(self) -> Dict[str, Any]:
+        await self.disconnect()
+        return await self.connect()
+
+    async def new_identity(self) -> Dict[str, Any]:
+        await self._ensure_cli_started()
+        res = await self.manager.new_identity()
+        await self._emit_status(await self.manager.refresh_status(self._settings))
+        return res
+
+    async def set_exit_country(self, cc: str) -> Dict[str, Any]:
+        await self._ensure_cli_started()
+        cc_n = _clean_cc(cc)
+        self._settings["exit_country"] = cc_n
+        self._save_settings()
+        res = await self.manager.set_exit_country(cc_n)
+        await self._emit_status(await self.manager.refresh_status(self._settings))
+        return res
+
+    async def set_system_proxy(self, enabled: bool) -> Dict[str, Any]:
+        await self._ensure_cli_started()
+        return await self.manager.set_system_proxy(_as_bool(enabled))
+
+    async def set_mode(self, mode: str) -> Dict[str, Any]:
+        mode = "tun" if str(mode).lower() == "tun" else "proxy"
+        self._settings["mode"] = mode
+        self._save_settings()
+        return {"mode": mode, "note": "reconnect to apply"}
+
+    async def set_engine(self, engine: str) -> Dict[str, Any]:
+        e = str(engine).lower()
+        self._settings["engine"] = e if e in ENGINES else "auto"
+        self._save_settings()
+        return {"engine": self._settings["engine"], "note": "reconnect to apply"}
+
+    async def snowflake_start(self, capacity: int = 0) -> Dict[str, Any]:
+        await self._ensure_cli_started()
+        return await self.manager.snowflake_start(capacity)
+
+    async def snowflake_stop(self) -> Dict[str, Any]:
+        if self.manager.is_running():
+            return await self.manager.snowflake_stop()
+        return {"ok": False, "error": "CLI not running"}
+
+    async def snowflake_status(self) -> Dict[str, Any]:
+        if self.manager.is_running():
+            return await self.manager.snowflake_status()
+        return {"ok": True, "running": False}
+
+    async def scan_bridges(self, bridge_type: str = "obfs4", count: int = 200) -> Dict[str, Any]:
+        await self._ensure_cli_started()
+        return await self.manager.scan_bridges(bridge_type, count)
+
+    async def update_bridges(self) -> Dict[str, Any]:
+        await self._ensure_cli_started()
+        return await self.manager.update_bridges()
+
+    async def ensure_deps(self) -> Dict[str, Any]:
+        await self._ensure_cli_started()
+        return await self.manager.ensure_deps()
+
+    async def install_onionhop(self) -> Dict[str, Any]:
+        res = await self.manager.install_onionhop()
+        if res.get("ok") and res.get("cli_path"):
+            self._settings["cli_path"] = res["cli_path"]
+            self._save_settings()
+            try:
+                res["deps"] = await self.ensure_deps()
+            except Exception as e:
+                res["deps"] = {"ok": False, "error": str(e)}
+        return res
+
+    async def get_logs(self, limit: int = 200) -> List[str]:
+        return list(self.manager.logs)[-max(1, int(limit or 200)):]
+
+    async def clear_logs(self) -> Dict[str, Any]:
+        self.manager.logs.clear()
+        return {"ok": True}
+
+    async def test_tor_connection(self) -> Dict[str, Any]:
+        """Actively verify a working Tor circuit via SOCKS5 CONNECT + Tor control."""
+        socks_open = await self.manager.socks5_check(self.manager.socks_port, timeout=2.0)
+        connect_ok = await self.manager.socks5_connect_check(self.manager.socks_port) if socks_open else False
+        tor = await self.manager.tor_info()
+        return {
+            "ok": bool(connect_ok),
+            "socks_open": socks_open,
+            "socks_connect": connect_ok,
+            "tor_control_available": tor.get("tor_control_available"),
+            "tor_bootstrap": tor.get("tor_bootstrap"),
+            "tor_bootstrap_summary": tor.get("tor_bootstrap_summary"),
+            "tor_version": tor.get("tor_version"),
+        }
+
+    # raw escape hatch: run any OnionHop CLI command verbatim
+    async def run_cli_command(self, command: str, timeout: float = 60.0) -> Dict[str, Any]:
+        await self._ensure_cli_started()
+        before = len(self.manager.output)
+        try:
+            await self.manager._run_cli_command(command, timeout=float(timeout))
+            ok = True
+            err = None
+        except Exception as e:
+            ok = False
+            err = str(e)
+        return {"ok": ok, "error": err, "output": list(self.manager.output)[before:][-60:]}

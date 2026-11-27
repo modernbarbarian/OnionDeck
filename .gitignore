@@ -1,0 +1,7 @@
+node_modules/
+# dist/ is intentionally committed: Decky loads dist/index.js directly
+*.log
+__pycache__/
+*.pyc
+.oniondeck/
+*.tmp
