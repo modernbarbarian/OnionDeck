@@ -91,6 +91,8 @@ function FaSyncAlt (props) {
   return GenIcon({"attr":{"viewBox":"0 0 512 512"},"child":[{"tag":"path","attr":{"d":"M400 54.1c63 45 104 118.6 104 201.9 0 136.8-110.8 247.7-247.5 248C120 504.3 8.2 393 8 256.4 7.9 173.1 48.9 99.3 111.8 54.2c11.7-8.3 28-4.8 35 7.7L162.6 90c5.9 10.5 3.1 23.8-6.6 31-41.5 30.8-68 79.6-68 134.9-.1 92.3 74.5 168.1 168 168.1 91.6 0 168.6-74.2 168-169.1-.3-51.8-24.7-101.8-68.1-134-9.7-7.2-12.4-20.5-6.5-30.9l15.8-28.1c7-12.4 23.2-16.1 34.8-7.8zM296 264V24c0-13.3-10.7-24-24-24h-32c-13.3 0-24 10.7-24 24v240c0 13.3 10.7 24 24 24h32c13.3 0 24-10.7 24-24z"},"child":[]}]})(props);
 }function FaKey (props) {
   return GenIcon({"attr":{"viewBox":"0 0 512 512"},"child":[{"tag":"path","attr":{"d":"M512 176.001C512 273.203 433.202 352 336 352c-11.22 0-22.19-1.062-32.827-3.069l-24.012 27.014A23.999 23.999 0 0 1 261.223 384H224v40c0 13.255-10.745 24-24 24h-40v40c0 13.255-10.745 24-24 24H24c-13.255 0-24-10.745-24-24v-78.059c0-6.365 2.529-12.47 7.029-16.971l161.802-161.802C163.108 213.814 160 195.271 160 176 160 78.798 238.797.001 335.999 0 433.488-.001 512 78.511 512 176.001zM336 128c0 26.51 21.49 48 48 48s48-21.49 48-48-21.49-48-48-48-48 21.49-48 48z"},"child":[]}]})(props);
+}function FaFolderOpen (props) {
+  return GenIcon({"attr":{"viewBox":"0 0 576 512"},"child":[{"tag":"path","attr":{"d":"M572.694 292.093L500.27 416.248A63.997 63.997 0 0 1 444.989 448H45.025c-18.523 0-30.064-20.093-20.731-36.093l72.424-124.155A64 64 0 0 1 152 256h399.964c18.523 0 30.064 20.093 20.73 36.093zM152 224h328v-48c0-26.51-21.49-48-48-48H272l-64-64H48C21.49 64 0 85.49 0 112v278.046l69.077-118.418C86.214 242.25 117.989 224 152 224z"},"child":[]}]})(props);
 }function FaDownload (props) {
   return GenIcon({"attr":{"viewBox":"0 0 512 512"},"child":[{"tag":"path","attr":{"d":"M216 0h80c13.3 0 24 10.7 24 24v168h87.7c17.8 0 26.7 21.5 14.1 34.1L269.7 378.3c-7.5 7.5-19.8 7.5-27.3 0L90.1 226.1c-12.6-12.6-3.7-34.1 14.1-34.1H192V24c0-13.3 10.7-24 24-24zm296 376v112c0 13.3-10.7 24-24 24H24c-13.3 0-24-10.7-24-24V376c0-13.3 10.7-24 24-24h146.7l49 49c20.1 20.1 52.5 20.1 72.6 0l49-49H488c13.3 0 24 10.7 24 24zm-124 88c0-11-9-20-20-20s-20 9-20 20 9 20 20 20 20-9 20-20zm64 0c0-11-9-20-20-20s-20 9-20 20 9 20 20 20 20-9 20-20z"},"child":[]}]})(props);
 }
@@ -101,6 +103,7 @@ const updateSettings = callable("update_settings");
 const getOnionhopInfo = callable("get_onionhop_info");
 const detectCli = callable("detect_cli");
 const setCliPath = callable("set_cli_path");
+const browseFolders = callable("browse_folders");
 const connect = callable("connect");
 const disconnect = callable("disconnect");
 const restart = callable("restart");
@@ -154,6 +157,15 @@ const EMPTY_STATUS = {
     system_proxy: null,
     checked_at: null,
 };
+const TABS = [
+    { id: "status", label: "Статус / Status" },
+    { id: "connection", label: "Подключение / Connection" },
+    { id: "bridges", label: "Мосты / Bridges" },
+    { id: "cli", label: "OnionHop CLI" },
+    { id: "snowflake", label: "Snowflake" },
+    { id: "updates", label: "Обновления / Updates" },
+    { id: "logs", label: "Логи / Logs" },
+];
 // ---------------------------------------------------------------------------
 // i18n: [English, Русский]
 // ---------------------------------------------------------------------------
@@ -259,6 +271,10 @@ const L = {
     programTitle: ["OnionHop program", "Программа OnionHop"],
     cliPath: ["OnionHopV3.Cli path", "Путь к OnionHopV3.Cli"],
     cliPathDesc: ["leave empty to autodetect", "оставьте пустым для автопоиска"],
+    browseFolders: ["Browse folders", "Обзор папок"],
+    selectFolder: ["Select folder", "Выбрать папку"],
+    parentFolder: ["Parent folder", "Родительская папка"],
+    currentFolder: ["Current folder", "Текущая папка"],
     saveDetect: ["Save path & re-detect", "Сохранить путь и найти"],
     redetect: ["Re-detect OnionHop", "Найти OnionHop снова"],
     installCli: ["Install / update OnionHop CLI (mirrors)", "Установить / обновить OnionHop CLI (зеркала)"],
@@ -313,6 +329,7 @@ const L = {
     phaseDone: ["Done", "Готово"],
     phaseError: ["Error", "Ошибка"],
     phaseUpdate: ["Updating plugin…", "Обновление плагина…"],
+    tabHint: ["LB ◀  Tab  ▶ RB", "LB ◀  Вкладка  ▶ RB"],
 };
 // ---------------------------------------------------------------------------
 // Password modal (value never persisted)
@@ -340,6 +357,80 @@ function showPasswordModal(t) {
             } }));
         modal = DFL.showModal(render(), undefined, { strTitle: t("sudoTitle") });
         modal.ClosedPromise.then(() => finish(null));
+    });
+}
+// ---------------------------------------------------------------------------
+// Folder browser modal (replace typing paths)
+// ---------------------------------------------------------------------------
+function showFolderBrowser(t) {
+    return new Promise((resolve) => {
+        let finished = false;
+        let modal;
+        const currentPath = { value: "" };
+        const entries = [];
+        const parentPath = { value: "" };
+        const finish = (v) => {
+            if (finished)
+                return;
+            finished = true;
+            resolve(v);
+        };
+        const loadFolder = async (path) => {
+            try {
+                const res = await browseFolders(path);
+                if (res.ok) {
+                    currentPath.value = res.path;
+                    parentPath.value = res.parent ?? null;
+                    entries.length = 0;
+                    entries.push(...res.entries);
+                }
+                else {
+                    currentPath.value = path;
+                    entries.length = 0;
+                }
+            }
+            catch {
+                /* noop */
+            }
+            modal.Update(render());
+        };
+        const render = () => (SP_JSX.jsxs("div", { style: { display: "flex", flexDirection: "column", gap: 10, width: 440, maxHeight: 540, overflow: "hidden" }, children: [SP_JSX.jsx("div", { style: { fontWeight: 600 }, children: t("browseFolders") }), SP_JSX.jsxs("div", { style: { fontSize: 10, opacity: 0.75, wordBreak: "break-all", padding: 6, background: "#111", borderRadius: 4, border: "1px solid #333" }, children: [t("currentFolder"), ": ", currentPath.value || "(root)"] }), SP_JSX.jsxs("div", { style: { flex: 1, overflowY: "auto", maxHeight: 320, display: "flex", flexDirection: "column", gap: 2 }, children: [parentPath.value ? (SP_JSX.jsxs("div", { style: {
+                                padding: 6,
+                                background: "#222",
+                                borderRadius: 4,
+                                cursor: "pointer",
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                            }, onClick: () => loadFolder(parentPath.value), children: [SP_JSX.jsxs("span", { children: ["\u2191 ", t("parentFolder")] }), SP_JSX.jsx("span", { style: { opacity: 0.5, fontSize: 10 }, children: parentPath.value })] })) : null, entries.map((entry) => (SP_JSX.jsxs("div", { style: {
+                                padding: 6,
+                                background: "#1a1a1a",
+                                borderRadius: 4,
+                                cursor: "pointer",
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                            }, onClick: () => loadFolder(entry.path), children: [SP_JSX.jsxs("span", { children: ["\uD83D\uDCC1 ", entry.name] }), SP_JSX.jsx("span", { style: { opacity: 0.4, fontSize: 10 }, children: entry.is_dir ? "dir" : "file" })] }, entry.path))), entries.length === 0 && (SP_JSX.jsx("div", { style: { padding: 6, opacity: 0.6, fontSize: 11 }, children: "\u041D\u0435\u0442 \u0437\u0430\u043F\u0438\u0441\u0435\u0439 / No entries" }))] }), SP_JSX.jsxs("div", { style: { display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 4 }, children: [SP_JSX.jsx("button", { onClick: () => { finish(null); modal.Close(); }, style: {
+                                padding: "6px 14px",
+                                fontSize: 11,
+                                background: "#333",
+                                color: "#ddd",
+                                border: "1px solid #555",
+                                borderRadius: 4,
+                                cursor: "pointer",
+                            }, children: t("cancel") }), SP_JSX.jsx("button", { onClick: () => { finish(currentPath.value || null); modal.Close(); }, style: {
+                                padding: "6px 14px",
+                                fontSize: 11,
+                                background: "#5fbf5f",
+                                color: "#111",
+                                border: "none",
+                                borderRadius: 4,
+                                cursor: "pointer",
+                                fontWeight: 600,
+                            }, children: t("selectFolder") })] })] }));
+        modal = DFL.showModal(render(), undefined, { strTitle: t("browseFolders") });
+        modal.ClosedPromise.then(() => finish(null));
+        loadFolder("");
     });
 }
 function makeOpts(lang, items) {
@@ -441,59 +532,68 @@ function Content() {
     const [installProgress, setInstallProgress] = SP_REACT.useState(null);
     const [cliInstallBusy, setCliInstallBusy] = SP_REACT.useState(false);
     const [cliTagDraft, setCliTagDraft] = SP_REACT.useState("");
-    const opts = SP_REACT.useMemo(() => ({
-        languages: makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]]),
-        engines: makeOpts(lang, [
-            ["auto", "Auto (Smart Connect)", "Авто (умное подключение)"],
-            ["classic", "Classic (tor)", "Classic (tor)"],
-            ["arti", "Arti", "Arti"],
-            ["artihop", "ArtiHop (fast 2-hop)", "ArtiHop (быстрый 2-хоп)"],
-        ]),
-        modes: makeOpts(lang, [
-            ["proxy", "Proxy mode (no admin)", "Прокси (без прав администратора)"],
-            ["tun", "TUN / VPN mode (all traffic)", "TUN / VPN (весь трафик)"],
-        ]),
-        scopes: makeOpts(lang, [
-            ["local", "Local only", "Только локально"],
-            ["socks", "System SOCKS", "Системный SOCKS"],
-            ["system", "System proxy", "Системный прокси"],
-        ]),
-        bridgeTypes: makeOpts(lang, [
-            ["automatic", "Automatic", "Автоматически"],
-            ["obfs4", "obfs4", "obfs4"],
-            ["snowflake", "Snowflake", "Snowflake"],
-            ["webtunnel", "WebTunnel", "WebTunnel"],
-            ["conjure", "Conjure", "Conjure"],
-            ["meek-azure", "meek-azure", "meek-azure"],
-            ["dnstt", "dnstt (DNS tunnel)", "dnstt (DNS-туннель)"],
-            ["vanilla", "vanilla", "vanilla"],
-            ["custom", "custom", "custom"],
-        ]),
-        bridgeSources: makeOpts(lang, [
-            ["auto", "Auto", "Авто"],
-            ["online", "Online (Tor bridge service)", "Онлайн (служба мостов Tor)"],
-            ["collector", "OnionHop collector", "Коллектор OnionHop"],
-            ["offline", "Offline (bundled)", "Офлайн (встроенные)"],
-            ["vpn-russia", "VPN RUSSIA (igareck TOR-BRIDGES)", "VPN RUSSIA (igareck TOR-BRIDGES)"],
-            ["custom", "CUSTOM LIST (my bridges)", "CUSTOM LIST (мои мосты)"],
-        ]),
-        dns: makeOpts(lang, [
-            ["auto", "Auto", "Авто"],
-            ["cloudflare", "Cloudflare", "Cloudflare"],
-            ["quad9", "Quad9", "Quad9"],
-            ["adguard", "AdGuard", "AdGuard"],
-            ["mullvad", "Mullvad", "Mullvad"],
-            ["opendns", "OpenDNS", "OpenDNS"],
-            ["google", "Google", "Google"],
-            ["custom", "Custom DoH", "Свой DoH"],
-        ]),
-        tunStacks: makeOpts(lang, [
-            ["gvisor", "gVisor (default)", "gVisor (по умолчанию)"],
-            ["mixed", "Mixed", "Mixed"],
-            ["system", "System", "System"],
-        ]),
-        tunCores: makeOpts(lang, [["sing-box", "sing-box", "sing-box"], ["xray", "Xray", "Xray"]]),
-    }), [lang]);
+    // ---- tabs ----
+    const [activeTab, setActiveTab] = SP_REACT.useState("status");
+    const tabRef = SP_REACT.useRef("status");
+    const goToTab = (tab) => {
+        setActiveTab(tab);
+        tabRef.current = tab;
+    };
+    const prevTab = () => {
+        const idx = TABS.findIndex((t) => t.id === tabRef.current);
+        const next = idx <= 0 ? TABS[TABS.length - 1].id : TABS[idx - 1].id;
+        goToTab(next);
+    };
+    const nextTab = () => {
+        const idx = TABS.findIndex((t) => t.id === tabRef.current);
+        const next = idx >= TABS.length - 1 ? TABS[0].id : TABS[idx + 1].id;
+        goToTab(next);
+    };
+    // LB / RB keyboard + gamepad switching
+    SP_REACT.useEffect(() => {
+        const onKey = (e) => {
+            const k = e.key;
+            if (k === "ArrowLeft" || k === "q" || k === "Q" || k === "LeftBracket") {
+                e.preventDefault();
+                prevTab();
+            }
+            else if (k === "ArrowRight" || k === "e" || k === "E" || k === "RightBracket") {
+                e.preventDefault();
+                nextTab();
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, []);
+    const lbPressed = SP_REACT.useRef(false);
+    const rbPressed = SP_REACT.useRef(false);
+    SP_REACT.useEffect(() => {
+        let raf;
+        const poll = () => {
+            const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+            const gp = gamepads[0];
+            if (gp) {
+                // Typical gamepad mapping: LB=button 4, RB=button 5
+                const lb = gp.buttons[4]?.pressed;
+                const rb = gp.buttons[5]?.pressed;
+                if (lb && !lbPressed.current) {
+                    lbPressed.current = true;
+                    prevTab();
+                }
+                if (!lb)
+                    lbPressed.current = false;
+                if (rb && !rbPressed.current) {
+                    rbPressed.current = true;
+                    nextTab();
+                }
+                if (!rb)
+                    rbPressed.current = false;
+            }
+            raf = requestAnimationFrame(poll);
+        };
+        raf = requestAnimationFrame(poll);
+        return () => cancelAnimationFrame(raf);
+    }, []);
     // ---- data loading ----
     const refresh = SP_REACT.useCallback(async () => {
         try {
@@ -593,8 +693,6 @@ function Content() {
         setBusy(label);
         try {
             const res = await fn();
-            // Backend methods never throw across Decky's RPC boundary; they return
-            // {ok:false, code, error} instead.  Show it instead of a raw Python error.
             if (res && typeof res === "object" && res.ok === false && res.error) {
                 toast(t("errorTitle"), describeError(res, t));
                 return res;
@@ -613,6 +711,7 @@ function Content() {
         }
     }, [refresh, t]);
     const doConnect = async () => {
+        const mode = settings.mode ?? "proxy";
         if (mode === "tun" && !sudoReady && !isRoot) {
             const pw = await showPasswordModal(t);
             if (pw === null)
@@ -753,6 +852,7 @@ function Content() {
         }
         loadBridgesInfo();
     };
+    // ---- derived values ----
     const connected = status.connected;
     const engine = settings.engine ?? "auto";
     const mode = settings.mode ?? "proxy";
@@ -762,29 +862,119 @@ function Content() {
     const newnymSupported = engine !== "arti";
     const vpnCount = Number(bridgeInfo.vpn_russia_count ?? 0);
     const customCount = Number(bridgeInfo.custom_count ?? 0);
-    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSection, { title: t("appName"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("language"), rgOptions: opts.languages, selectedOption: lang, onChange: (o) => changeLang(String(o.data)) }) }) }), backendError ? (SP_JSX.jsx(DFL.PanelSection, { title: t("errorTitle"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { color: "#ff9a9a", fontSize: 12, lineHeight: 1.4 }, children: backendError }) }) })) : null, SP_JSX.jsxs(DFL.PanelSection, { title: t("statusTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, width: "100%" }, children: [SP_JSX.jsx("div", { style: { width: 12, height: 12, borderRadius: 6, background: connected ? "#5fbf5f" : status.connecting ? "#e0b030" : "#888" } }), SP_JSX.jsxs("div", { style: { flex: 1 }, children: [SP_JSX.jsx("div", { style: { fontWeight: 600 }, children: connected ? t("connected") : status.connecting ? t("connecting") : t("disconnected") }), SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.7 }, children: [status.connection_status, status.ip ? ` · IP ${status.ip}` : ""] })] }), busy ? SP_JSX.jsx(DFL.Spinner, { width: 18, height: 18 }) : null] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.8, lineHeight: 1.5 }, children: [SP_JSX.jsxs("div", { children: [SP_JSX.jsx("code", { children: t("torSocks") }), ": ", SP_JSX.jsx("code", { children: status.socks }), " ", status.socks_open ? "✓" : "✗"] }), SP_JSX.jsxs("div", { children: [SP_JSX.jsx("code", { children: t("torHttp") }), ": ", SP_JSX.jsx("code", { children: status.http ?? "off" }), " ", status.http ? (status.http_open ? "✓" : "✗") : ""] }), status.tor_control_available ? (SP_JSX.jsxs("div", { children: [t("torControl"), ": \u2713 ", status.tor_version ?? "", " ", status.tor_bootstrap != null ? `· ${t("bootstrap")} ${status.tor_bootstrap}%` : ""] })) : (SP_JSX.jsxs("div", { children: [t("torControl"), ": ", status.tor_control_error ? t("unavailable") : "…"] })), status.tor_control_available ? SP_JSX.jsxs("div", { children: ["\u2193 ", fmtBytes(status.bytes_read), " \u00B7 \u2191 ", fmtBytes(status.bytes_written)] }) : null, SP_JSX.jsxs("div", { children: [t("cli"), ": ", status.cli_running ? t("running") : status.cli_found ? t("found") : t("notFound"), status.cli_version ? ` · ${status.cli_version}` : ""] })] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: connected ? () => run("disconnect", disconnect, t("disconnectedToast")) : doConnect, children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [connected ? SP_JSX.jsx(FaPowerOff, {}) : SP_JSX.jsx(FaShip, {}), connected ? t("disconnect") : t("connect")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy || !connected || !newnymSupported, onClick: () => run("newnym", newIdentity, t("identityToast")), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaRandom, {}), " ", t("newIdentity")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("restart", restart, t("reconnectingToast")), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaSyncAlt, {}), " ", t("reconnect")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("test", async () => {
-                                const r = await testTorConnection();
-                                toast("Tor", r.ok ? t("torTestOk") : `${t("torTestFail")}: socks=${r.socks_open} connect=${r.socks_connect}`);
-                                return r;
-                            }), children: t("testTor") }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("connectionTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("smartConnect"), description: t("smartConnectDesc"), checked: !!settings.smart_connect, onChange: (v) => setBool("smart_connect", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("mode"), rgOptions: opts.modes, selectedOption: mode, onChange: (o) => setStr("mode", String(o.data)) }) }), mode === "tun" ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75, display: "flex", alignItems: "center", gap: 8 }, children: [SP_JSX.jsx(FaKey, {}), " ", t("sudoNote"), " ", sudoReady || isRoot ? `✓ ${t("sudoReady")}` : ""] }) })) : null, mode === "tun" && sudoReady && !isRoot ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: async () => {
-                                const pw = await showPasswordModal(t);
-                                if (pw !== null) {
-                                    const r = await run("sudo", () => setSudoPassword(pw));
-                                    if (r?.ok)
-                                        setSudoReady(true);
-                                }
-                            }, children: t("sudoChange") }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("engine"), description: t("engineDesc"), rgOptions: opts.engines, selectedOption: engine, onChange: (o) => setStr("engine", String(o.data)) }) }), mode === "proxy" ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("proxyScope"), description: t("proxyScopeDesc"), rgOptions: opts.scopes, selectedOption: proxyScope, onChange: (o) => setStr("proxy_scope", String(o.data)) }) })) : (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("tunStack"), rgOptions: opts.tunStacks, selectedOption: settings.tun_stack ?? "gvisor", onChange: (o) => setStr("tun_stack", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("tunCore"), rgOptions: opts.tunCores, selectedOption: settings.tun_core ?? "sing-box", onChange: (o) => setStr("tun_core", String(o.data)) }) })] })), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("bridges"), description: t("bridgesDesc"), checked: !!settings.bridges || customBridgeSource, disabled: customBridgeSource, onChange: (v) => setBool("bridges", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("bridgeSource"), rgOptions: opts.bridgeSources, selectedOption: bridgeSource, onChange: (o) => changeBridgeSource(String(o.data)) }) }), bridgeSource === "vpn-russia" ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75 }, children: [t("vpnInfo"), SP_JSX.jsxs("div", { children: [t("bridgesLoaded"), ": ", vpnCount || t("bridgesNone")] })] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("vpn", () => updateVpnRussiaBridges(), t("vpnUpdated")).then(loadBridgesInfo), children: t("updateVpn") }) })] })) : null, bridgeSource === "custom" ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75 }, children: [t("customInfo"), SP_JSX.jsxs("div", { children: [t("bridgesLoaded"), ": ", customCount] })] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("customLabel"), description: t("customInfo"), children: SP_JSX.jsx("textarea", { value: customDraft, rows: 8, spellCheck: false, onChange: (e) => setCustomDraft(e.target.value), style: { width: "100%", boxSizing: "border-box", background: "#111", color: "#ddd", border: "1px solid #444", borderRadius: 4, fontFamily: "monospace", fontSize: 11 } }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("custom", () => setCustomBridges(customDraft), `${t("savedBridges")}: ${customCount}`).then(loadBridgesInfo), children: t("saveCustom") }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("bridgeType"), rgOptions: opts.bridgeTypes, selectedOption: settings.bridge_type ?? "automatic", onChange: (o) => setStr("bridge_type", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("sniFronts"), description: t("sniDesc"), children: SP_JSX.jsx(DFL.TextField, { value: sniDraft, onChange: (e) => setSniDraft(e.target.value), onBlur: () => setStr("sni", sniDraft) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("dnsProvider"), rgOptions: opts.dns, selectedOption: settings.dns ?? "auto", onChange: (o) => setStr("dns", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("onionDns"), description: t("onionDnsDesc"), checked: !!settings.onion_dns_proxy, onChange: (v) => setBool("onion_dns_proxy", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("snowflakeAmp"), checked: !!settings.snowflake_amp, onChange: (v) => setBool("snowflake_amp", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("exitCountry"), description: t("exitCountryDesc"), children: SP_JSX.jsx(DFL.TextField, { value: exitDraft, onChange: (e) => setExitDraft(e.target.value), onBlur: () => { const v = exitDraft.trim() || "auto"; setStr("exit_country", v); } }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy || !connected, onClick: () => run("exit", () => setExitCountry(exitDraft.trim() || "auto")), children: t("applyExit") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("entryCountry"), description: t("entryCountryDesc"), children: SP_JSX.jsx(DFL.TextField, { value: entryDraft, onChange: (e) => setEntryDraft(e.target.value), onBlur: () => setStr("entry_country", entryDraft.trim() || "auto") }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("exitFingerprint"), description: t("exitFingerprintDesc"), children: SP_JSX.jsx(DFL.TextField, { value: exitFpDraft, onChange: (e) => setExitFpDraft(e.target.value), onBlur: () => setStr("exit_fingerprint", exitFpDraft.trim()) }) }) }), mode === "proxy" ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("systemProxy"), description: t("systemProxyDesc"), checked: !!status.system_proxy, disabled: !connected || proxyScope === "local", onChange: (v) => run("proxy", () => setSystemProxy(v)) }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("lanShare"), description: t("lanShareDesc"), checked: !!settings.lan, onChange: (v) => setBool("lan", v) }) }), settings.lan ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("lanInterface"), description: t("lanInterfaceDesc"), children: SP_JSX.jsx(DFL.TextField, { value: lanIfaceDraft, onChange: (e) => setLanIfaceDraft(e.target.value), onBlur: () => setStr("lan_interface", lanIfaceDraft.trim()) }) }) })) : null] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("snowflakeTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: 12, opacity: 0.75 }, children: t("snowflakeInfo") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("capacity"), description: t("capacityDesc"), children: SP_JSX.jsx(DFL.TextField, { value: sfCapacity, mustBeNumeric: true, onChange: (e) => setSfCapacity(e.target.value) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("sf-start", () => snowflakeStart(parseInt(sfCapacity || "0", 10) || 0), t("sfStarted")), children: t("start") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("sf-stop", snowflakeStop, t("sfStopped")), children: t("stop") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("sf-status", async () => {
-                                const r = await snowflakeStatus();
-                                toast("Snowflake", r.running ? t("serving") : t("notRunning"));
-                                return r;
-                            }), children: t("status") }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("bridgesSetup"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("scan", () => scanBridges(String(settings.bridge_type && settings.bridge_type !== "automatic" ? settings.bridge_type : "obfs4"), 200), t("scanStarted")), children: t("scanBridges") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("upd-bridges", updateBridges, t("bridgesUpdated")), children: t("updateBridges") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("deps", ensureDeps, t("depsChecked")), children: t("ensureDeps") }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("programTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75, lineHeight: 1.5 }, children: [info.cli_found ? `CLI: ${info.cli_path}` : t("notFound"), info.arch ? ` · ${info.arch}` : "", info.onionhop_data_dir ? SP_JSX.jsxs("div", { children: [t("dataDir"), ": ", info.onionhop_data_dir] }) : null] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("cliPath"), description: t("cliPathDesc"), children: SP_JSX.jsx(DFL.TextField, { value: cliPathDraft, onChange: (e) => setCliPathDraft(e.target.value) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: async () => {
-                                await setCliPath(cliPathDraft.trim());
-                                await loadInfo();
-                                toast("OnionDeck", t("pathSet"));
-                            }, children: t("saveDetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("detect", async () => { const r = await detectCli(); await loadInfo(); return r; }), children: t("redetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("cliTagLabel"), description: t("cliTagDesc"), children: SP_JSX.jsx(DFL.TextField, { value: cliTagDraft, onChange: (e) => setCliTagDraft(e.target.value) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: cliInstallBusy || !!busy, onClick: doInstallCli, children: SP_JSX.jsxs("div", { style: { display: "flex", flexDirection: "column", alignItems: "center", gap: 4, width: "100%" }, children: [SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [cliInstallBusy ? SP_JSX.jsx(DFL.Spinner, { width: 16, height: 16 }) : SP_JSX.jsx(FaDownload, {}), SP_JSX.jsx("span", { children: cliInstallBusy ? t("cliInstalling") : t("installCli") })] }), cliInstallBusy && installProgress ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx("div", { style: { fontSize: 11, opacity: 0.85, textAlign: "center" }, children: progressLabel(installProgress, t) }), SP_JSX.jsx(ProgressBar, { progress: installProgress })] })) : null] }) }) })] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("updatesTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.8, lineHeight: 1.5 }, children: [SP_JSX.jsxs("div", { children: [t("currentVersion"), ": ", info.plugin_version ?? String(updateInfo?.current_version ?? "?")] }), updateInfo?.update_available ? (SP_JSX.jsxs("div", { style: { color: "#9fd39f" }, children: [t("updateAvailable"), ": ", String(updateInfo.latest_version ?? "")] })) : updateInfo?.ok ? (SP_JSX.jsx("div", { children: t("upToDate") })) : null, updateMessage ? SP_JSX.jsx("div", { style: { color: "#9fd39f" }, children: updateMessage }) : null] }) }), updateInfo?.update_available ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [updateInfo.notes ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 120, overflow: "auto", whiteSpace: "pre-wrap", opacity: 0.75 }, children: String(updateInfo.notes).slice(0, 1200) }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: updateBusy || !!busy, onClick: doInstallUpdate, children: SP_JSX.jsxs("div", { style: { display: "flex", flexDirection: "column", alignItems: "center", gap: 4, width: "100%" }, children: [SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [updateBusy ? SP_JSX.jsx(DFL.Spinner, { width: 16, height: 16 }) : SP_JSX.jsx(FaDownload, {}), SP_JSX.jsx("span", { children: updateBusy ? t("installingUpdate") : `${t("installUpdate")} ${String(updateInfo.latest_version ?? "")}` })] }), updateBusy && installProgress && installProgress.phase !== "idle" ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx("div", { style: { fontSize: 11, opacity: 0.85, textAlign: "center" }, children: progressLabel(installProgress, t) }), SP_JSX.jsx(ProgressBar, { progress: installProgress })] })) : null] }) }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: updateBusy, onClick: checkUpdates, children: updateBusy && !updateInfo?.update_available ? t("checkingUpdates") : t("checkUpdates") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("showUpdateLog"), checked: showUpdateLog, onChange: (v) => { setShowUpdateLog(v); if (v)
-                                loadUpdateLog(); } }) }), showUpdateLog ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: updateLogText || t("noOutput") }) })) : null] }), SP_JSX.jsxs(DFL.PanelSection, { title: t("logsTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("showLog"), checked: showLogs, onChange: (v) => { setShowLogs(v); if (v)
-                                loadLogs(); } }) }), showLogs ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: loadLogs, children: t("refreshLog") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: logs.join("\n") || t("noOutput") }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("diagnostics"), checked: showDiagnostics, onChange: (v) => { setShowDiagnostics(v); if (v)
-                                loadDiagnostics(); } }) }), showDiagnostics ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: diagnostics ? JSON.stringify(diagnostics, null, 2) : "…" }) })) : null] })] }));
+    // ===================== Tab: Status =====================
+    const renderStatus = () => (SP_JSX.jsx(SP_JSX.Fragment, { children: SP_JSX.jsxs(DFL.PanelSection, { title: t("statusTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, width: "100%" }, children: [SP_JSX.jsx("div", { style: { width: 12, height: 12, borderRadius: 6, background: connected ? "#5fbf5f" : status.connecting ? "#e0b030" : "#888" } }), SP_JSX.jsxs("div", { style: { flex: 1 }, children: [SP_JSX.jsx("div", { style: { fontWeight: 600 }, children: connected ? t("connected") : status.connecting ? t("connecting") : t("disconnected") }), SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.7 }, children: [status.connection_status, status.ip ? ` · IP ${status.ip}` : ""] })] }), busy ? SP_JSX.jsx(DFL.Spinner, { width: 18, height: 18 }) : null] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.8, lineHeight: 1.5 }, children: [SP_JSX.jsxs("div", { children: [SP_JSX.jsx("code", { children: t("torSocks") }), ": ", SP_JSX.jsx("code", { children: status.socks }), " ", status.socks_open ? "✓" : "✗"] }), SP_JSX.jsxs("div", { children: [SP_JSX.jsx("code", { children: t("torHttp") }), ": ", SP_JSX.jsx("code", { children: status.http ?? "off" }), " ", status.http ? (status.http_open ? "✓" : "✗") : ""] }), status.tor_control_available ? (SP_JSX.jsxs("div", { children: [t("torControl"), ": \u2713 ", status.tor_version ?? "", " ", status.tor_bootstrap != null ? `· ${t("bootstrap")} ${status.tor_bootstrap}%` : ""] })) : (SP_JSX.jsxs("div", { children: [t("torControl"), ": ", status.tor_control_error ? t("unavailable") : "…"] })), status.tor_control_available ? SP_JSX.jsxs("div", { children: ["\u2193 ", fmtBytes(status.bytes_read), " \u00B7 \u2191 ", fmtBytes(status.bytes_written)] }) : null, SP_JSX.jsxs("div", { children: [t("cli"), ": ", status.cli_running ? t("running") : status.cli_found ? t("found") : t("notFound"), status.cli_version ? ` · ${status.cli_version}` : ""] })] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: connected ? () => run("disconnect", disconnect, t("disconnectedToast")) : doConnect, children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [connected ? SP_JSX.jsx(FaPowerOff, {}) : SP_JSX.jsx(FaShip, {}), connected ? t("disconnect") : t("connect")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy || !connected || !newnymSupported, onClick: () => run("newnym", newIdentity, t("identityToast")), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaRandom, {}), " ", t("newIdentity")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("restart", restart, t("reconnectingToast")), children: SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [SP_JSX.jsx(FaSyncAlt, {}), " ", t("reconnect")] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("test", async () => {
+                            const r = await testTorConnection();
+                            toast("Tor", r.ok ? t("torTestOk") : `${t("torTestFail")}: socks=${r.socks_open} connect=${r.socks_connect}`);
+                            return r;
+                        }), children: t("testTor") }) })] }) }));
+    // ===================== Tab: Connection =====================
+    const renderConnection = () => (SP_JSX.jsx(SP_JSX.Fragment, { children: SP_JSX.jsxs(DFL.PanelSection, { title: t("connectionTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("smartConnect"), description: t("smartConnectDesc"), checked: !!settings.smart_connect, onChange: (v) => setBool("smart_connect", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("mode"), rgOptions: makeOpts(lang, [
+                            ["proxy", "Proxy mode (no admin)", "Прокси (без прав администратора)"],
+                            ["tun", "TUN / VPN mode (all traffic)", "TUN / VPN (весь трафик)"],
+                        ]), selectedOption: mode, onChange: (o) => setStr("mode", String(o.data)) }) }), mode === "tun" ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75, display: "flex", alignItems: "center", gap: 8 }, children: [SP_JSX.jsx(FaKey, {}), " ", t("sudoNote"), " ", sudoReady || isRoot ? `✓ ${t("sudoReady")}` : ""] }) })) : null, mode === "tun" && sudoReady && !isRoot ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: async () => {
+                            const pw = await showPasswordModal(t);
+                            if (pw !== null) {
+                                const r = await run("sudo", () => setSudoPassword(pw));
+                                if (r?.ok)
+                                    setSudoReady(true);
+                            }
+                        }, children: t("sudoChange") }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("engine"), description: t("engineDesc"), rgOptions: makeOpts(lang, [
+                            ["auto", "Auto (Smart Connect)", "Авто (умное подключение)"],
+                            ["classic", "Classic (tor)", "Classic (tor)"],
+                            ["arti", "Arti", "Arti"],
+                            ["artihop", "ArtiHop (fast 2-hop)", "ArtiHop (быстрый 2-хоп)"],
+                        ]), selectedOption: engine, onChange: (o) => setStr("engine", String(o.data)) }) }), mode === "proxy" ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("proxyScope"), description: t("proxyScopeDesc"), rgOptions: makeOpts(lang, [
+                            ["local", "Local only", "Только локально"],
+                            ["socks", "System SOCKS", "Системный SOCKS"],
+                            ["system", "System proxy", "Системный прокси"],
+                        ]), selectedOption: proxyScope, onChange: (o) => setStr("proxy_scope", String(o.data)) }) })) : (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("tunStack"), rgOptions: makeOpts(lang, [
+                                    ["gvisor", "gVisor (default)", "gVisor (по умолчанию)"],
+                                    ["mixed", "Mixed", "Mixed"],
+                                    ["system", "System", "System"],
+                                ]), selectedOption: settings.tun_stack ?? "gvisor", onChange: (o) => setStr("tun_stack", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("tunCore"), rgOptions: makeOpts(lang, [["sing-box", "sing-box", "sing-box"], ["xray", "Xray", "Xray"]]), selectedOption: settings.tun_core ?? "sing-box", onChange: (o) => setStr("tun_core", String(o.data)) }) })] })), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("bridges"), description: t("bridgesDesc"), checked: !!settings.bridges || customBridgeSource, disabled: customBridgeSource, onChange: (v) => setBool("bridges", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("bridgeSource"), rgOptions: makeOpts(lang, [
+                            ["auto", "Auto", "Авто"],
+                            ["online", "Online (Tor bridge service)", "Онлайн (служба мостов Tor)"],
+                            ["collector", "OnionHop collector", "Коллектор OnionHop"],
+                            ["offline", "Offline (bundled)", "Офлайн (встроенные)"],
+                            ["vpn-russia", "VPN RUSSIA (igareck TOR-BRIDGES)", "VPN RUSSIA (igareck TOR-BRIDGES)"],
+                            ["custom", "CUSTOM LIST (my bridges)", "CUSTOM LIST (мои мосты)"],
+                        ]), selectedOption: bridgeSource, onChange: (o) => changeBridgeSource(String(o.data)) }) }), bridgeSource === "vpn-russia" ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75 }, children: [t("vpnInfo"), SP_JSX.jsxs("div", { children: [t("bridgesLoaded"), ": ", vpnCount || t("bridgesNone")] })] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("vpn", () => updateVpnRussiaBridges(), t("vpnUpdated")).then(loadBridgesInfo), children: t("updateVpn") }) })] })) : null, bridgeSource === "custom" ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75 }, children: [t("customInfo"), SP_JSX.jsxs("div", { children: [t("bridgesLoaded"), ": ", customCount] })] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("customLabel"), description: t("customInfo"), children: SP_JSX.jsx("textarea", { value: customDraft, rows: 8, spellCheck: false, onChange: (e) => setCustomDraft(e.target.value), style: { width: "100%", boxSizing: "border-box", background: "#111", color: "#ddd", border: "1px solid #444", borderRadius: 4, fontFamily: "monospace", fontSize: 11 } }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("custom", () => setCustomBridges(customDraft), `${t("savedBridges")}: ${customCount}`).then(loadBridgesInfo), children: t("saveCustom") }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("bridgeType"), rgOptions: makeOpts(lang, [
+                            ["automatic", "Automatic", "Автоматически"],
+                            ["obfs4", "obfs4", "obfs4"],
+                            ["snowflake", "Snowflake", "Snowflake"],
+                            ["webtunnel", "WebTunnel", "WebTunnel"],
+                            ["conjure", "Conjure", "Conjure"],
+                            ["meek-azure", "meek-azure", "meek-azure"],
+                            ["dnstt", "dnstt (DNS tunnel)", "dnstt (DNS-туннель)"],
+                            ["vanilla", "vanilla", "vanilla"],
+                            ["custom", "custom", "custom"],
+                        ]), selectedOption: settings.bridge_type ?? "automatic", onChange: (o) => setStr("bridge_type", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("sniFronts"), description: t("sniDesc"), children: SP_JSX.jsx(DFL.TextField, { value: sniDraft, onChange: (e) => setSniDraft(e.target.value), onBlur: () => setStr("sni", sniDraft) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("dnsProvider"), rgOptions: makeOpts(lang, [
+                            ["auto", "Auto", "Авто"],
+                            ["cloudflare", "Cloudflare", "Cloudflare"],
+                            ["quad9", "Quad9", "Quad9"],
+                            ["adguard", "AdGuard", "AdGuard"],
+                            ["mullvad", "Mullvad", "Mullvad"],
+                            ["opendns", "OpenDNS", "OpenDNS"],
+                            ["google", "Google", "Google"],
+                            ["custom", "Custom DoH", "Свой DoH"],
+                        ]), selectedOption: settings.dns ?? "auto", onChange: (o) => setStr("dns", String(o.data)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("onionDns"), description: t("onionDnsDesc"), checked: !!settings.onion_dns_proxy, onChange: (v) => setBool("onion_dns_proxy", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("snowflakeAmp"), checked: !!settings.snowflake_amp, onChange: (v) => setBool("snowflake_amp", v) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("exitCountry"), description: t("exitCountryDesc"), children: SP_JSX.jsx(DFL.TextField, { value: exitDraft, onChange: (e) => setExitDraft(e.target.value), onBlur: () => { const v = exitDraft.trim() || "auto"; setStr("exit_country", v); } }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy || !connected, onClick: () => run("exit", () => setExitCountry(exitDraft.trim() || "auto")), children: t("applyExit") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("entryCountry"), description: t("entryCountryDesc"), children: SP_JSX.jsx(DFL.TextField, { value: entryDraft, onChange: (e) => setEntryDraft(e.target.value), onBlur: () => setStr("entry_country", entryDraft.trim() || "auto") }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("exitFingerprint"), description: t("exitFingerprintDesc"), children: SP_JSX.jsx(DFL.TextField, { value: exitFpDraft, onChange: (e) => setExitFpDraft(e.target.value), onBlur: () => setStr("exit_fingerprint", exitFpDraft.trim()) }) }) }), mode === "proxy" ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("systemProxy"), description: t("systemProxyDesc"), checked: !!status.system_proxy, disabled: !connected || proxyScope === "local", onChange: (v) => run("proxy", () => setSystemProxy(v)) }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("lanShare"), description: t("lanShareDesc"), checked: !!settings.lan, onChange: (v) => setBool("lan", v) }) }), settings.lan ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("lanInterface"), description: t("lanInterfaceDesc"), children: SP_JSX.jsx(DFL.TextField, { value: lanIfaceDraft, onChange: (e) => setLanIfaceDraft(e.target.value), onBlur: () => setStr("lan_interface", lanIfaceDraft.trim()) }) }) })) : null] }) }));
+    // ===================== Tab: Bridges =====================
+    const renderBridges = () => (SP_JSX.jsx(SP_JSX.Fragment, { children: SP_JSX.jsxs(DFL.PanelSection, { title: t("bridgesSetup"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("scan", () => scanBridges(String(settings.bridge_type && settings.bridge_type !== "automatic" ? settings.bridge_type : "obfs4"), 200), t("scanStarted")), children: t("scanBridges") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("upd-bridges", updateBridges, t("bridgesUpdated")), children: t("updateBridges") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("deps", ensureDeps, t("depsChecked")), children: t("ensureDeps") }) })] }) }));
+    // ===================== Tab: OnionHop CLI =====================
+    const renderCli = () => (SP_JSX.jsx(SP_JSX.Fragment, { children: SP_JSX.jsxs(DFL.PanelSection, { title: t("programTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.75, lineHeight: 1.5 }, children: [info.cli_found ? `CLI: ${info.cli_path}` : t("notFound"), info.arch ? ` · ${info.arch}` : "", info.onionhop_data_dir ? SP_JSX.jsxs("div", { children: [t("dataDir"), ": ", info.onionhop_data_dir] }) : null] }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("cliPath"), description: t("cliPathDesc"), children: SP_JSX.jsxs("div", { style: { display: "flex", gap: 6, width: "100%" }, children: [SP_JSX.jsx(DFL.TextField, { value: cliPathDraft, onChange: (e) => setCliPathDraft(e.target.value), style: { flex: 1 } }), SP_JSX.jsxs("button", { onClick: async () => {
+                                        const chosen = await showFolderBrowser(t);
+                                        if (chosen) {
+                                            setCliPathDraft(chosen);
+                                            await setCliPath(chosen.trim());
+                                            await loadInfo();
+                                            toast("OnionDeck", t("pathSet"));
+                                        }
+                                    }, style: {
+                                        padding: "6px 12px",
+                                        fontSize: 11,
+                                        background: "#3a3a3a",
+                                        color: "#ddd",
+                                        border: "1px solid #555",
+                                        borderRadius: 4,
+                                        cursor: "pointer",
+                                    }, children: [SP_JSX.jsx(FaFolderOpen, { size: 14 }), " ", t("browseFolders")] })] }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: async () => {
+                            await setCliPath(cliPathDraft.trim());
+                            await loadInfo();
+                            toast("OnionDeck", t("pathSet"));
+                        }, children: t("saveDetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("detect", async () => { const r = await detectCli(); await loadInfo(); return r; }), children: t("redetect") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("cliTagLabel"), description: t("cliTagDesc"), children: SP_JSX.jsx(DFL.TextField, { value: cliTagDraft, onChange: (e) => setCliTagDraft(e.target.value) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: cliInstallBusy || !!busy, onClick: doInstallCli, children: SP_JSX.jsxs("div", { style: { display: "flex", flexDirection: "column", alignItems: "center", gap: 4, width: "100%" }, children: [SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [cliInstallBusy ? SP_JSX.jsx(DFL.Spinner, { width: 16, height: 16 }) : SP_JSX.jsx(FaDownload, {}), SP_JSX.jsx("span", { children: cliInstallBusy ? t("cliInstalling") : t("installCli") })] }), cliInstallBusy && installProgress ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx("div", { style: { fontSize: 11, opacity: 0.85, textAlign: "center" }, children: progressLabel(installProgress, t) }), SP_JSX.jsx(ProgressBar, { progress: installProgress })] })) : null] }) }) })] }) }));
+    // ===================== Tab: Snowflake =====================
+    const renderSnowflake = () => (SP_JSX.jsx(SP_JSX.Fragment, { children: SP_JSX.jsxs(DFL.PanelSection, { title: t("snowflakeTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: 12, opacity: 0.75 }, children: t("snowflakeInfo") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Field, { label: t("capacity"), description: t("capacityDesc"), children: SP_JSX.jsx(DFL.TextField, { value: sfCapacity, mustBeNumeric: true, onChange: (e) => setSfCapacity(e.target.value) }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("sf-start", () => snowflakeStart(parseInt(sfCapacity || "0", 10) || 0), t("sfStarted")), children: t("start") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("sf-stop", snowflakeStop, t("sfStopped")), children: t("stop") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: !!busy, onClick: () => run("sf-status", async () => {
+                            const r = await snowflakeStatus();
+                            toast("Snowflake", r.running ? t("serving") : t("notRunning"));
+                            return r;
+                        }), children: t("status") }) })] }) }));
+    // ===================== Tab: Updates =====================
+    const renderUpdates = () => (SP_JSX.jsx(SP_JSX.Fragment, { children: SP_JSX.jsxs(DFL.PanelSection, { title: t("updatesTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs("div", { style: { fontSize: 12, opacity: 0.8, lineHeight: 1.5 }, children: [SP_JSX.jsxs("div", { children: [t("currentVersion"), ": ", info.plugin_version ?? String(updateInfo?.current_version ?? "?")] }), updateInfo?.update_available ? (SP_JSX.jsxs("div", { style: { color: "#9fd39f" }, children: [t("updateAvailable"), ": ", String(updateInfo.latest_version ?? "")] })) : updateInfo?.ok ? (SP_JSX.jsx("div", { children: t("upToDate") })) : null, updateMessage ? SP_JSX.jsx("div", { style: { color: "#9fd39f" }, children: updateMessage }) : null] }) }), updateInfo?.update_available ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [updateInfo.notes ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 120, overflow: "auto", whiteSpace: "pre-wrap", opacity: 0.75 }, children: String(updateInfo.notes).slice(0, 1200) }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: updateBusy || !!busy, onClick: doInstallUpdate, children: SP_JSX.jsxs("div", { style: { display: "flex", flexDirection: "column", alignItems: "center", gap: 4, width: "100%" }, children: [SP_JSX.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "center" }, children: [updateBusy ? SP_JSX.jsx(DFL.Spinner, { width: 16, height: 16 }) : SP_JSX.jsx(FaDownload, {}), SP_JSX.jsx("span", { children: updateBusy ? t("installingUpdate") : `${t("installUpdate")} ${String(updateInfo.latest_version ?? "")}` })] }), updateBusy && installProgress && installProgress.phase !== "idle" ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx("div", { style: { fontSize: 11, opacity: 0.85, textAlign: "center" }, children: progressLabel(installProgress, t) }), SP_JSX.jsx(ProgressBar, { progress: installProgress })] })) : null] }) }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", disabled: updateBusy, onClick: checkUpdates, children: updateBusy && !updateInfo?.update_available ? t("checkingUpdates") : t("checkUpdates") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("showUpdateLog"), checked: showUpdateLog, onChange: (v) => { setShowUpdateLog(v); if (v)
+                            loadUpdateLog(); } }) }), showUpdateLog ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: updateLogText || t("noOutput") }) })) : null] }) }));
+    // ===================== Tab: Logs =====================
+    const renderLogs = () => (SP_JSX.jsx(SP_JSX.Fragment, { children: SP_JSX.jsxs(DFL.PanelSection, { title: t("logsTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("showLog"), checked: showLogs, onChange: (v) => { setShowLogs(v); if (v)
+                            loadLogs(); } }) }), showLogs ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: loadLogs, children: t("refreshLog") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: logs.join("\n") || t("noOutput") }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("diagnostics"), checked: showDiagnostics, onChange: (v) => { setShowDiagnostics(v); if (v)
+                            loadDiagnostics(); } }) }), showDiagnostics ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: diagnostics ? JSON.stringify(diagnostics, null, 2) : "…" }) })) : null] }) }));
+    // ===================== Root =====================
+    if (backendError) {
+        return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSection, { title: t("errorTitle"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { color: "#ff9a9a", fontSize: 12, lineHeight: 1.4 }, children: backendError }) }) }), SP_JSX.jsx(DFL.PanelSection, { title: t("appName"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("language"), rgOptions: makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]]), selectedOption: lang, onChange: (o) => changeLang(String(o.data)) }) }) })] }));
+    }
+    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSection, { title: t("appName"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("language"), rgOptions: makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]]), selectedOption: lang, onChange: (o) => changeLang(String(o.data)) }) }) }), SP_JSX.jsx(DFL.PanelSection, { title: "", children: SP_JSX.jsxs(DFL.PanelSectionRow, { children: [SP_JSX.jsx("div", { style: { display: "flex", gap: 2, overflowX: "auto", padding: "4px 2px" }, children: TABS.map((tab) => {
+                                const active = activeTab === tab.id;
+                                return (SP_JSX.jsx("div", { onClick: () => goToTab(tab.id), style: {
+                                        flex: "0 0 auto",
+                                        padding: "6px 10px",
+                                        fontSize: 11,
+                                        fontWeight: active ? 700 : 400,
+                                        color: active ? "#fff" : "#aaa",
+                                        background: active ? "#3a3a3a" : "transparent",
+                                        border: active ? "1px solid #5fbf5f" : "1px solid #333",
+                                        borderRadius: 4,
+                                        cursor: "pointer",
+                                        whiteSpace: "nowrap",
+                                    }, children: tab.label }, tab.id));
+                            }) }), SP_JSX.jsx("div", { style: { fontSize: 10, opacity: 0.5, marginTop: 4, padding: "0 2px" }, children: t("tabHint") })] }) }), activeTab === "status" && renderStatus(), activeTab === "connection" && renderConnection(), activeTab === "bridges" && renderBridges(), activeTab === "cli" && renderCli(), activeTab === "snowflake" && renderSnowflake(), activeTab === "updates" && renderUpdates(), activeTab === "logs" && renderLogs()] }));
 }
 var index = definePlugin(() => ({
     name: "OnionDeck",

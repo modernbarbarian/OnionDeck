@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ButtonItem,
   ConfirmModal,
@@ -14,7 +14,7 @@ import {
   type ShowModalResult,
 } from "@decky/ui";
 import { addEventListener, removeEventListener, callable, definePlugin, toaster } from "@decky/api";
-import { FaShip, FaSyncAlt, FaPowerOff, FaRandom, FaDownload, FaKey } from "react-icons/fa";
+import { FaShip, FaSyncAlt, FaPowerOff, FaRandom, FaDownload, FaKey, FaFolderOpen } from "react-icons/fa";
 
 // ---------------------------------------------------------------------------
 // Backend callables (Python `Plugin` methods)
@@ -29,6 +29,7 @@ const updateSettings = callable<[patch: AnyObj], AnyObj>("update_settings");
 const getOnionhopInfo = callable<[], AnyObj>("get_onionhop_info");
 const detectCli = callable<[], AnyObj>("detect_cli");
 const setCliPath = callable<[path: string], AnyObj>("set_cli_path");
+const browseFolders = callable<[path?: string], AnyObj>("browse_folders");
 const connect = callable<[overrides?: AnyObj], AnyObj>("connect");
 const disconnect = callable<[], AnyObj>("disconnect");
 const restart = callable<[], AnyObj>("restart");
@@ -115,6 +116,22 @@ const EMPTY_STATUS: OnionStatus = {
   system_proxy: null,
   checked_at: null,
 };
+
+// ---------------------------------------------------------------------------
+// Tabs
+// ---------------------------------------------------------------------------
+
+type TabId = "status" | "connection" | "bridges" | "cli" | "snowflake" | "updates" | "logs";
+
+const TABS: Array<{ id: TabId; label: string }> = [
+  { id: "status", label: "Статус / Status" },
+  { id: "connection", label: "Подключение / Connection" },
+  { id: "bridges", label: "Мосты / Bridges" },
+  { id: "cli", label: "OnionHop CLI" },
+  { id: "snowflake", label: "Snowflake" },
+  { id: "updates", label: "Обновления / Updates" },
+  { id: "logs", label: "Логи / Logs" },
+];
 
 // ---------------------------------------------------------------------------
 // i18n: [English, Русский]
@@ -222,6 +239,10 @@ const L: Record<string, [string, string]> = {
   programTitle: ["OnionHop program", "Программа OnionHop"],
   cliPath: ["OnionHopV3.Cli path", "Путь к OnionHopV3.Cli"],
   cliPathDesc: ["leave empty to autodetect", "оставьте пустым для автопоиска"],
+  browseFolders: ["Browse folders", "Обзор папок"],
+  selectFolder: ["Select folder", "Выбрать папку"],
+  parentFolder: ["Parent folder", "Родительская папка"],
+  currentFolder: ["Current folder", "Текущая папка"],
   saveDetect: ["Save path & re-detect", "Сохранить путь и найти"],
   redetect: ["Re-detect OnionHop", "Найти OnionHop снова"],
   installCli: ["Install / update OnionHop CLI (mirrors)", "Установить / обновить OnionHop CLI (зеркала)"],
@@ -276,6 +297,7 @@ const L: Record<string, [string, string]> = {
   phaseDone: ["Done", "Готово"],
   phaseError: ["Error", "Ошибка"],
   phaseUpdate: ["Updating plugin…", "Обновление плагина…"],
+  tabHint: ["LB ◀  Tab  ▶ RB", "LB ◀  Вкладка  ▶ RB"],
 };
 
 // ---------------------------------------------------------------------------
@@ -324,6 +346,129 @@ function showPasswordModal(t: (key: string) => string): Promise<string | null> {
     );
     modal = showModal(render(), undefined, { strTitle: t("sudoTitle") });
     modal.ClosedPromise.then(() => finish(null));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Folder browser modal (replace typing paths)
+// ---------------------------------------------------------------------------
+
+function showFolderBrowser(t: (key: string) => string): Promise<string | null> {
+  return new Promise((resolve) => {
+    let finished = false;
+    let modal: ShowModalResult;
+    const currentPath = { value: "" };
+    const entries: { name: string; path: string; is_dir: boolean }[] = [];
+    const parentPath = { value: "" as string | null };
+
+    const finish = (v: string | null) => {
+      if (finished) return;
+      finished = true;
+      resolve(v);
+    };
+
+    const loadFolder = async (path: string) => {
+      try {
+        const res = await browseFolders(path);
+        if (res.ok) {
+          currentPath.value = res.path;
+          parentPath.value = res.parent ?? null;
+          entries.length = 0;
+          entries.push(...(res.entries as { name: string; path: string; is_dir: boolean }[]));
+        } else {
+          currentPath.value = path;
+          entries.length = 0;
+        }
+      } catch {
+        /* noop */
+      }
+      modal.Update(render());
+    };
+
+    const render = () => (
+      <div style={{ display: "flex", flexDirection: "column", gap: 10, width: 440, maxHeight: 540, overflow: "hidden" }}>
+        <div style={{ fontWeight: 600 }}>{t("browseFolders")}</div>
+        <div style={{ fontSize: 10, opacity: 0.75, wordBreak: "break-all", padding: 6, background: "#111", borderRadius: 4, border: "1px solid #333" }}>
+          {t("currentFolder")}: {currentPath.value || "(root)"}
+        </div>
+        <div style={{ flex: 1, overflowY: "auto", maxHeight: 320, display: "flex", flexDirection: "column", gap: 2 }}>
+          {parentPath.value ? (
+            <div
+              style={{
+                padding: 6,
+                background: "#222",
+                borderRadius: 4,
+                cursor: "pointer",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+              onClick={() => loadFolder(parentPath.value!)}
+            >
+              <span>↑ {t("parentFolder")}</span>
+              <span style={{ opacity: 0.5, fontSize: 10 }}>{parentPath.value}</span>
+            </div>
+          ) : null}
+          {entries.map((entry) => (
+            <div
+              key={entry.path}
+              style={{
+                padding: 6,
+                background: "#1a1a1a",
+                borderRadius: 4,
+                cursor: "pointer",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+              onClick={() => loadFolder(entry.path)}
+            >
+              <span>📁 {entry.name}</span>
+              <span style={{ opacity: 0.4, fontSize: 10 }}>{entry.is_dir ? "dir" : "file"}</span>
+            </div>
+          ))}
+          {entries.length === 0 && (
+            <div style={{ padding: 6, opacity: 0.6, fontSize: 11 }}>Нет записей / No entries</div>
+          )}
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 4 }}>
+          <button
+            onClick={() => { finish(null); modal.Close(); }}
+            style={{
+              padding: "6px 14px",
+              fontSize: 11,
+              background: "#333",
+              color: "#ddd",
+              border: "1px solid #555",
+              borderRadius: 4,
+              cursor: "pointer",
+            }}
+          >
+            {t("cancel")}
+          </button>
+          <button
+            onClick={() => { finish(currentPath.value || null); modal.Close(); }}
+            style={{
+              padding: "6px 14px",
+              fontSize: 11,
+              background: "#5fbf5f",
+              color: "#111",
+              border: "none",
+              borderRadius: 4,
+              cursor: "pointer",
+              fontWeight: 600,
+            }}
+          >
+            {t("selectFolder")}
+          </button>
+        </div>
+      </div>
+    );
+
+    modal = showModal(render(), undefined, { strTitle: t("browseFolders") });
+    modal.ClosedPromise.then(() => finish(null));
+
+    loadFolder("");
   });
 }
 
@@ -440,62 +585,68 @@ function Content() {
   const [cliInstallBusy, setCliInstallBusy] = useState(false);
   const [cliTagDraft, setCliTagDraft] = useState("");
 
-  const opts = useMemo(
-    () => ({
-      languages: makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]]),
-      engines: makeOpts(lang, [
-        ["auto", "Auto (Smart Connect)", "Авто (умное подключение)"],
-        ["classic", "Classic (tor)", "Classic (tor)"],
-        ["arti", "Arti", "Arti"],
-        ["artihop", "ArtiHop (fast 2-hop)", "ArtiHop (быстрый 2-хоп)"],
-      ]),
-      modes: makeOpts(lang, [
-        ["proxy", "Proxy mode (no admin)", "Прокси (без прав администратора)"],
-        ["tun", "TUN / VPN mode (all traffic)", "TUN / VPN (весь трафик)"],
-      ]),
-      scopes: makeOpts(lang, [
-        ["local", "Local only", "Только локально"],
-        ["socks", "System SOCKS", "Системный SOCKS"],
-        ["system", "System proxy", "Системный прокси"],
-      ]),
-      bridgeTypes: makeOpts(lang, [
-        ["automatic", "Automatic", "Автоматически"],
-        ["obfs4", "obfs4", "obfs4"],
-        ["snowflake", "Snowflake", "Snowflake"],
-        ["webtunnel", "WebTunnel", "WebTunnel"],
-        ["conjure", "Conjure", "Conjure"],
-        ["meek-azure", "meek-azure", "meek-azure"],
-        ["dnstt", "dnstt (DNS tunnel)", "dnstt (DNS-туннель)"],
-        ["vanilla", "vanilla", "vanilla"],
-        ["custom", "custom", "custom"],
-      ]),
-      bridgeSources: makeOpts(lang, [
-        ["auto", "Auto", "Авто"],
-        ["online", "Online (Tor bridge service)", "Онлайн (служба мостов Tor)"],
-        ["collector", "OnionHop collector", "Коллектор OnionHop"],
-        ["offline", "Offline (bundled)", "Офлайн (встроенные)"],
-        ["vpn-russia", "VPN RUSSIA (igareck TOR-BRIDGES)", "VPN RUSSIA (igareck TOR-BRIDGES)"],
-        ["custom", "CUSTOM LIST (my bridges)", "CUSTOM LIST (мои мосты)"],
-      ]),
-      dns: makeOpts(lang, [
-        ["auto", "Auto", "Авто"],
-        ["cloudflare", "Cloudflare", "Cloudflare"],
-        ["quad9", "Quad9", "Quad9"],
-        ["adguard", "AdGuard", "AdGuard"],
-        ["mullvad", "Mullvad", "Mullvad"],
-        ["opendns", "OpenDNS", "OpenDNS"],
-        ["google", "Google", "Google"],
-        ["custom", "Custom DoH", "Свой DoH"],
-      ]),
-      tunStacks: makeOpts(lang, [
-        ["gvisor", "gVisor (default)", "gVisor (по умолчанию)"],
-        ["mixed", "Mixed", "Mixed"],
-        ["system", "System", "System"],
-      ]),
-      tunCores: makeOpts(lang, [["sing-box", "sing-box", "sing-box"], ["xray", "Xray", "Xray"]]),
-    }),
-    [lang],
-  );
+  // ---- tabs ----
+  const [activeTab, setActiveTab] = useState<TabId>("status");
+  const tabRef = useRef<TabId>("status");
+
+  const goToTab = (tab: TabId) => {
+    setActiveTab(tab);
+    tabRef.current = tab;
+  };
+  const prevTab = () => {
+    const idx = TABS.findIndex((t) => t.id === tabRef.current);
+    const next = idx <= 0 ? TABS[TABS.length - 1].id : TABS[idx - 1].id;
+    goToTab(next);
+  };
+  const nextTab = () => {
+    const idx = TABS.findIndex((t) => t.id === tabRef.current);
+    const next = idx >= TABS.length - 1 ? TABS[0].id : TABS[idx + 1].id;
+    goToTab(next);
+  };
+
+  // LB / RB keyboard + gamepad switching
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const k = e.key;
+      if (k === "ArrowLeft" || k === "q" || k === "Q" || k === "LeftBracket") {
+        e.preventDefault();
+        prevTab();
+      } else if (k === "ArrowRight" || k === "e" || k === "E" || k === "RightBracket") {
+        e.preventDefault();
+        nextTab();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const lbPressed = useRef(false);
+  const rbPressed = useRef(false);
+  useEffect(() => {
+    let raf: number;
+    const poll = () => {
+      const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const gp = gamepads[0];
+      if (gp) {
+        // Typical gamepad mapping: LB=button 4, RB=button 5
+        const lb = gp.buttons[4]?.pressed;
+        const rb = gp.buttons[5]?.pressed;
+        if (lb && !lbPressed.current) {
+          lbPressed.current = true;
+          prevTab();
+        }
+        if (!lb) lbPressed.current = false;
+        if (rb && !rbPressed.current) {
+          rbPressed.current = true;
+          nextTab();
+        }
+        if (!rb) rbPressed.current = false;
+      }
+      raf = requestAnimationFrame(poll);
+    };
+    raf = requestAnimationFrame(poll);
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
   // ---- data loading ----
   const refresh = useCallback(async () => {
@@ -601,8 +752,6 @@ function Content() {
       setBusy(label);
       try {
         const res = await fn();
-        // Backend methods never throw across Decky's RPC boundary; they return
-        // {ok:false, code, error} instead.  Show it instead of a raw Python error.
         if (res && typeof res === "object" && res.ok === false && res.error) {
           toast(t("errorTitle"), describeError(res, t));
           return res;
@@ -621,6 +770,7 @@ function Content() {
   );
 
   const doConnect = async () => {
+    const mode = settings.mode ?? "proxy";
     if (mode === "tun" && !sudoReady && !isRoot) {
       const pw = await showPasswordModal(t);
       if (pw === null) return;
@@ -761,6 +911,7 @@ function Content() {
     loadBridgesInfo();
   };
 
+  // ---- derived values ----
   const connected = status.connected;
   const engine = settings.engine ?? "auto";
   const mode = settings.mode ?? "proxy";
@@ -771,24 +922,10 @@ function Content() {
   const vpnCount = Number(bridgeInfo.vpn_russia_count ?? 0);
   const customCount = Number(bridgeInfo.custom_count ?? 0);
 
-  return (
+
+  // ===================== Tab: Status =====================
+  const renderStatus = () => (
     <>
-      {/* ===================== Language ===================== */}
-      <PanelSection title={t("appName")}>
-        <PanelSectionRow>
-          <DropdownItem label={t("language")} rgOptions={opts.languages} selectedOption={lang} onChange={(o) => changeLang(String(o.data) as Lang)} />
-        </PanelSectionRow>
-      </PanelSection>
-
-      {backendError ? (
-        <PanelSection title={t("errorTitle")}>
-          <PanelSectionRow>
-            <div style={{ color: "#ff9a9a", fontSize: 12, lineHeight: 1.4 }}>{backendError}</div>
-          </PanelSectionRow>
-        </PanelSection>
-      ) : null}
-
-      {/* ===================== Status ===================== */}
       <PanelSection title={t("statusTitle")}>
         <PanelSectionRow>
           <div style={{ display: "flex", alignItems: "center", gap: 8, width: "100%" }}>
@@ -846,14 +983,21 @@ function Content() {
           })}>{t("testTor")}</ButtonItem>
         </PanelSectionRow>
       </PanelSection>
+    </>
+  );
 
-      {/* ===================== Connection ===================== */}
+  // ===================== Tab: Connection =====================
+  const renderConnection = () => (
+    <>
       <PanelSection title={t("connectionTitle")}>
         <PanelSectionRow>
           <ToggleField label={t("smartConnect")} description={t("smartConnectDesc")} checked={!!settings.smart_connect} onChange={(v) => setBool("smart_connect", v)} />
         </PanelSectionRow>
         <PanelSectionRow>
-          <DropdownItem label={t("mode")} rgOptions={opts.modes} selectedOption={mode} onChange={(o) => setStr("mode", String(o.data))} />
+          <DropdownItem label={t("mode")} rgOptions={makeOpts(lang, [
+            ["proxy", "Proxy mode (no admin)", "Прокси (без прав администратора)"],
+            ["tun", "TUN / VPN mode (all traffic)", "TUN / VPN (весь трафик)"],
+          ])} selectedOption={mode} onChange={(o) => setStr("mode", String(o.data))} />
         </PanelSectionRow>
         {mode === "tun" ? (
           <PanelSectionRow>
@@ -874,25 +1018,44 @@ function Content() {
           </PanelSectionRow>
         ) : null}
         <PanelSectionRow>
-          <DropdownItem label={t("engine")} description={t("engineDesc")} rgOptions={opts.engines} selectedOption={engine} onChange={(o) => setStr("engine", String(o.data))} />
+          <DropdownItem label={t("engine")} description={t("engineDesc")} rgOptions={makeOpts(lang, [
+            ["auto", "Auto (Smart Connect)", "Авто (умное подключение)"],
+            ["classic", "Classic (tor)", "Classic (tor)"],
+            ["arti", "Arti", "Arti"],
+            ["artihop", "ArtiHop (fast 2-hop)", "ArtiHop (быстрый 2-хоп)"],
+          ])} selectedOption={engine} onChange={(o) => setStr("engine", String(o.data))} />
         </PanelSectionRow>
         {mode === "proxy" ? (
           <PanelSectionRow>
-            <DropdownItem label={t("proxyScope")} description={t("proxyScopeDesc")} rgOptions={opts.scopes} selectedOption={proxyScope} onChange={(o) => setStr("proxy_scope", String(o.data))} />
+            <DropdownItem label={t("proxyScope")} description={t("proxyScopeDesc")} rgOptions={makeOpts(lang, [
+              ["local", "Local only", "Только локально"],
+              ["socks", "System SOCKS", "Системный SOCKS"],
+              ["system", "System proxy", "Системный прокси"],
+            ])} selectedOption={proxyScope} onChange={(o) => setStr("proxy_scope", String(o.data))} />
           </PanelSectionRow>
         ) : (
           <>
-            <PanelSectionRow><DropdownItem label={t("tunStack")} rgOptions={opts.tunStacks} selectedOption={settings.tun_stack ?? "gvisor"} onChange={(o) => setStr("tun_stack", String(o.data))} /></PanelSectionRow>
-            <PanelSectionRow><DropdownItem label={t("tunCore")} rgOptions={opts.tunCores} selectedOption={settings.tun_core ?? "sing-box"} onChange={(o) => setStr("tun_core", String(o.data))} /></PanelSectionRow>
+            <PanelSectionRow><DropdownItem label={t("tunStack")} rgOptions={makeOpts(lang, [
+              ["gvisor", "gVisor (default)", "gVisor (по умолчанию)"],
+              ["mixed", "Mixed", "Mixed"],
+              ["system", "System", "System"],
+            ])} selectedOption={settings.tun_stack ?? "gvisor"} onChange={(o) => setStr("tun_stack", String(o.data))} /></PanelSectionRow>
+            <PanelSectionRow><DropdownItem label={t("tunCore")} rgOptions={makeOpts(lang, [["sing-box", "sing-box", "sing-box"], ["xray", "Xray", "Xray"]])} selectedOption={settings.tun_core ?? "sing-box"} onChange={(o) => setStr("tun_core", String(o.data))} /></PanelSectionRow>
           </>
         )}
         <PanelSectionRow>
           <ToggleField label={t("bridges")} description={t("bridgesDesc")} checked={!!settings.bridges || customBridgeSource} disabled={customBridgeSource} onChange={(v) => setBool("bridges", v)} />
         </PanelSectionRow>
 
-        {/* bridge list selection */}
         <PanelSectionRow>
-          <DropdownItem label={t("bridgeSource")} rgOptions={opts.bridgeSources} selectedOption={bridgeSource} onChange={(o) => changeBridgeSource(String(o.data))} />
+          <DropdownItem label={t("bridgeSource")} rgOptions={makeOpts(lang, [
+            ["auto", "Auto", "Авто"],
+            ["online", "Online (Tor bridge service)", "Онлайн (служба мостов Tor)"],
+            ["collector", "OnionHop collector", "Коллектор OnionHop"],
+            ["offline", "Offline (bundled)", "Офлайн (встроенные)"],
+            ["vpn-russia", "VPN RUSSIA (igareck TOR-BRIDGES)", "VPN RUSSIA (igareck TOR-BRIDGES)"],
+            ["custom", "CUSTOM LIST (my bridges)", "CUSTOM LIST (мои мосты)"],
+          ])} selectedOption={bridgeSource} onChange={(o) => changeBridgeSource(String(o.data))} />
         </PanelSectionRow>
         {bridgeSource === "vpn-russia" ? (
           <>
@@ -919,14 +1082,33 @@ function Content() {
         ) : null}
 
         <PanelSectionRow>
-          <DropdownItem label={t("bridgeType")} rgOptions={opts.bridgeTypes} selectedOption={settings.bridge_type ?? "automatic"} onChange={(o) => setStr("bridge_type", String(o.data))} />
+          <DropdownItem label={t("bridgeType")} rgOptions={makeOpts(lang, [
+            ["automatic", "Automatic", "Автоматически"],
+            ["obfs4", "obfs4", "obfs4"],
+            ["snowflake", "Snowflake", "Snowflake"],
+            ["webtunnel", "WebTunnel", "WebTunnel"],
+            ["conjure", "Conjure", "Conjure"],
+            ["meek-azure", "meek-azure", "meek-azure"],
+            ["dnstt", "dnstt (DNS tunnel)", "dnstt (DNS-туннель)"],
+            ["vanilla", "vanilla", "vanilla"],
+            ["custom", "custom", "custom"],
+          ])} selectedOption={settings.bridge_type ?? "automatic"} onChange={(o) => setStr("bridge_type", String(o.data))} />
         </PanelSectionRow>
         <PanelSectionRow>
           <Field label={t("sniFronts")} description={t("sniDesc")}>
             <TextField value={sniDraft} onChange={(e) => setSniDraft(e.target.value)} onBlur={() => setStr("sni", sniDraft)} />
           </Field>
         </PanelSectionRow>
-        <PanelSectionRow><DropdownItem label={t("dnsProvider")} rgOptions={opts.dns} selectedOption={settings.dns ?? "auto"} onChange={(o) => setStr("dns", String(o.data))} /></PanelSectionRow>
+        <PanelSectionRow><DropdownItem label={t("dnsProvider")} rgOptions={makeOpts(lang, [
+          ["auto", "Auto", "Авто"],
+          ["cloudflare", "Cloudflare", "Cloudflare"],
+          ["quad9", "Quad9", "Quad9"],
+          ["adguard", "AdGuard", "AdGuard"],
+          ["mullvad", "Mullvad", "Mullvad"],
+          ["opendns", "OpenDNS", "OpenDNS"],
+          ["google", "Google", "Google"],
+          ["custom", "Custom DoH", "Свой DoH"],
+        ])} selectedOption={settings.dns ?? "auto"} onChange={(o) => setStr("dns", String(o.data))} /></PanelSectionRow>
         <PanelSectionRow><ToggleField label={t("onionDns")} description={t("onionDnsDesc")} checked={!!settings.onion_dns_proxy} onChange={(v) => setBool("onion_dns_proxy", v)} /></PanelSectionRow>
         <PanelSectionRow><ToggleField label={t("snowflakeAmp")} checked={!!settings.snowflake_amp} onChange={(v) => setBool("snowflake_amp", v)} /></PanelSectionRow>
 
@@ -962,27 +1144,12 @@ function Content() {
           </PanelSectionRow>
         ) : null}
       </PanelSection>
+    </>
+  );
 
-      {/* ===================== Snowflake ===================== */}
-      <PanelSection title={t("snowflakeTitle")}>
-        <PanelSectionRow><div style={{ fontSize: 12, opacity: 0.75 }}>{t("snowflakeInfo")}</div></PanelSectionRow>
-        <PanelSectionRow>
-          <Field label={t("capacity")} description={t("capacityDesc")}>
-            <TextField value={sfCapacity} mustBeNumeric onChange={(e) => setSfCapacity(e.target.value)} />
-          </Field>
-        </PanelSectionRow>
-        <PanelSectionRow><ButtonItem layout="below" disabled={!!busy} onClick={() => run("sf-start", () => snowflakeStart(parseInt(sfCapacity || "0", 10) || 0), t("sfStarted"))}>{t("start")}</ButtonItem></PanelSectionRow>
-        <PanelSectionRow><ButtonItem layout="below" disabled={!!busy} onClick={() => run("sf-stop", snowflakeStop, t("sfStopped"))}>{t("stop")}</ButtonItem></PanelSectionRow>
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("sf-status", async () => {
-            const r = await snowflakeStatus();
-            toast("Snowflake", r.running ? t("serving") : t("notRunning"));
-            return r;
-          })}>{t("status")}</ButtonItem>
-        </PanelSectionRow>
-      </PanelSection>
-
-      {/* ===================== Bridges & deps ===================== */}
+  // ===================== Tab: Bridges =====================
+  const renderBridges = () => (
+    <>
       <PanelSection title={t("bridgesSetup")}>
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={!!busy} onClick={() => run("scan", () => scanBridges(String(settings.bridge_type && settings.bridge_type !== "automatic" ? settings.bridge_type : "obfs4"), 200), t("scanStarted"))}>{t("scanBridges")}</ButtonItem>
@@ -990,8 +1157,12 @@ function Content() {
         <PanelSectionRow><ButtonItem layout="below" disabled={!!busy} onClick={() => run("upd-bridges", updateBridges, t("bridgesUpdated"))}>{t("updateBridges")}</ButtonItem></PanelSectionRow>
         <PanelSectionRow><ButtonItem layout="below" disabled={!!busy} onClick={() => run("deps", ensureDeps, t("depsChecked"))}>{t("ensureDeps")}</ButtonItem></PanelSectionRow>
       </PanelSection>
+    </>
+  );
 
-      {/* ===================== OnionHop program ===================== */}
+  // ===================== Tab: OnionHop CLI =====================
+  const renderCli = () => (
+    <>
       <PanelSection title={t("programTitle")}>
         <PanelSectionRow>
           <div style={{ fontSize: 12, opacity: 0.75, lineHeight: 1.5 }}>
@@ -1002,7 +1173,31 @@ function Content() {
         </PanelSectionRow>
         <PanelSectionRow>
           <Field label={t("cliPath")} description={t("cliPathDesc")}>
-            <TextField value={cliPathDraft} onChange={(e) => setCliPathDraft(e.target.value)} />
+            <div style={{ display: "flex", gap: 6, width: "100%" }}>
+              <TextField value={cliPathDraft} onChange={(e) => setCliPathDraft(e.target.value)} style={{ flex: 1 }} />
+              <button
+                onClick={async () => {
+                  const chosen = await showFolderBrowser(t);
+                  if (chosen) {
+                    setCliPathDraft(chosen);
+                    await setCliPath(chosen.trim());
+                    await loadInfo();
+                    toast("OnionDeck", t("pathSet"));
+                  }
+                }}
+                style={{
+                  padding: "6px 12px",
+                  fontSize: 11,
+                  background: "#3a3a3a",
+                  color: "#ddd",
+                  border: "1px solid #555",
+                  borderRadius: 4,
+                  cursor: "pointer",
+                }}
+              >
+                <FaFolderOpen size={14} /> {t("browseFolders")}
+              </button>
+            </div>
           </Field>
         </PanelSectionRow>
         <PanelSectionRow>
@@ -1039,8 +1234,35 @@ function Content() {
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
+    </>
+  );
 
-      {/* ===================== Updates ===================== */}
+  // ===================== Tab: Snowflake =====================
+  const renderSnowflake = () => (
+    <>
+      <PanelSection title={t("snowflakeTitle")}>
+        <PanelSectionRow><div style={{ fontSize: 12, opacity: 0.75 }}>{t("snowflakeInfo")}</div></PanelSectionRow>
+        <PanelSectionRow>
+          <Field label={t("capacity")} description={t("capacityDesc")}>
+            <TextField value={sfCapacity} mustBeNumeric onChange={(e) => setSfCapacity(e.target.value)} />
+          </Field>
+        </PanelSectionRow>
+        <PanelSectionRow><ButtonItem layout="below" disabled={!!busy} onClick={() => run("sf-start", () => snowflakeStart(parseInt(sfCapacity || "0", 10) || 0), t("sfStarted"))}>{t("start")}</ButtonItem></PanelSectionRow>
+        <PanelSectionRow><ButtonItem layout="below" disabled={!!busy} onClick={() => run("sf-stop", snowflakeStop, t("sfStopped"))}>{t("stop")}</ButtonItem></PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={!!busy} onClick={() => run("sf-status", async () => {
+            const r = await snowflakeStatus();
+            toast("Snowflake", r.running ? t("serving") : t("notRunning"));
+            return r;
+          })}>{t("status")}</ButtonItem>
+        </PanelSectionRow>
+      </PanelSection>
+    </>
+  );
+
+  // ===================== Tab: Updates =====================
+  const renderUpdates = () => (
+    <>
       <PanelSection title={t("updatesTitle")}>
         <PanelSectionRow>
           <div style={{ fontSize: 12, opacity: 0.8, lineHeight: 1.5 }}>
@@ -1104,8 +1326,12 @@ function Content() {
           </PanelSectionRow>
         ) : null}
       </PanelSection>
+    </>
+  );
 
-      {/* ===================== Logs ===================== */}
+  // ===================== Tab: Logs =====================
+  const renderLogs = () => (
+    <>
       <PanelSection title={t("logsTitle")}>
         <PanelSectionRow><ToggleField label={t("showLog")} checked={showLogs} onChange={(v) => { setShowLogs(v); if (v) loadLogs(); }} /></PanelSectionRow>
         {showLogs ? (
@@ -1133,6 +1359,78 @@ function Content() {
           </PanelSectionRow>
         ) : null}
       </PanelSection>
+    </>
+  );
+
+  // ===================== Root =====================
+  if (backendError) {
+    return (
+      <>
+        <PanelSection title={t("errorTitle")}>
+          <PanelSectionRow>
+            <div style={{ color: "#ff9a9a", fontSize: 12, lineHeight: 1.4 }}>{backendError}</div>
+          </PanelSectionRow>
+        </PanelSection>
+        <PanelSection title={t("appName")}>
+          <PanelSectionRow>
+            <DropdownItem label={t("language")} rgOptions={makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]])} selectedOption={lang} onChange={(o) => changeLang(String(o.data) as Lang)} />
+          </PanelSectionRow>
+        </PanelSection>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <PanelSection title={t("appName")}>
+        <PanelSectionRow>
+          <DropdownItem label={t("language")} rgOptions={makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]])} selectedOption={lang} onChange={(o) => changeLang(String(o.data) as Lang)} />
+        </PanelSectionRow>
+      </PanelSection>
+
+      {/* Tab bar */}
+      <PanelSection title="">
+        <PanelSectionRow>
+          <div style={{ display: "flex", gap: 2, overflowX: "auto", padding: "4px 2px" }}>
+            {TABS.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <div
+                  key={tab.id}
+                  onClick={() => goToTab(tab.id)}
+                  style={{
+                    flex: "0 0 auto",
+                    padding: "6px 10px",
+                    fontSize: 11,
+                    fontWeight: active ? 700 : 400,
+                    color: active ? "#fff" : "#aaa",
+                    background: active ? "#3a3a3a" : "transparent",
+                    border: active ? "1px solid #5fbf5f" : "1px solid #333",
+                    borderRadius: 4,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {tab.label}
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ fontSize: 10, opacity: 0.5, marginTop: 4, padding: "0 2px" }}>{t("tabHint")}</div>
+        </PanelSectionRow>
+      </PanelSection>
+
+      {/* Tab content */}
+
+      {/* Tab content */}
+      {/* Tab content */}
+      {activeTab === "status" && renderStatus()}
+      {activeTab === "connection" && renderConnection()}
+      {activeTab === "bridges" && renderBridges()}
+      {activeTab === "cli" && renderCli()}
+      {activeTab === "snowflake" && renderSnowflake()}
+      {activeTab === "updates" && renderUpdates()}
+      {activeTab === "logs" && renderLogs()}
     </>
   );
 }

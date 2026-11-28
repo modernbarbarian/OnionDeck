@@ -2120,6 +2120,36 @@ class Plugin:
         self._save_settings()
         return await self.detect_cli()
 
+    async def browse_folders(self, path: str = "") -> Dict[str, Any]:
+        """List directory contents for the folder-browser UI."""
+        if not path:
+            path = os.path.expanduser("~")
+        path = os.path.abspath(path)
+        if not os.path.isdir(path):
+            return {"ok": False, "error": "not a directory", "path": path}
+        try:
+            try:
+                items = os.listdir(path)
+            except PermissionError:
+                return {"ok": False, "error": "permission denied", "path": path}
+            entries: List[Dict[str, Any]] = []
+            for name in sorted(items, key=str.lower):
+                full = os.path.join(path, name)
+                try:
+                    entries.append({"name": name, "path": full, "is_dir": os.path.isdir(full)})
+                except Exception:
+                    continue
+            entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
+            parent = os.path.dirname(path)
+            return {
+                "ok": True,
+                "path": path,
+                "parent": parent if parent != path else None,
+                "entries": entries[:200],
+            }
+        except Exception as e:
+            return {"ok": False, "error": str(e), "path": path}
+
     # ---- sudo / TUN password ---------------------------------------------
 
     async def get_sudo_status(self) -> Dict[str, Any]:
