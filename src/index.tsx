@@ -4,6 +4,7 @@ import {
   ConfirmModal,
   DropdownItem,
   Field,
+  Focusable,
   PanelSection,
   PanelSectionRow,
   Spinner,
@@ -54,7 +55,6 @@ const setCustomBridges = callable<[text: string], AnyObj>("set_custom_bridges");
 const getUpdateInfo = callable<[], AnyObj>("get_update_info");
 const installUpdate = callable<[], AnyObj>("install_update");
 const getUpdateLog = callable<[], AnyObj>("get_update_log");
-const getDiagnostics = callable<[], AnyObj>("get_diagnostics");
 const getInstallProgress = callable<[], AnyObj>("get_install_progress");
 
 // ---------------------------------------------------------------------------
@@ -280,9 +280,8 @@ const L: Record<string, [string, string]> = {
   updateNotAvailable: ["You already have the latest version", "У вас уже последняя версия"],
   updateLog: ["Update log", "Лог обновления"],
   showUpdateLog: ["Show update log", "Показать лог обновления"],
-  diagnostics: ["Diagnostics", "Диагностика"],
   errCliNotFound: ["OnionHop CLI is not installed. Use 'Install / update OnionHop CLI' below.", "OnionHop CLI не установлен. Нажмите «Установить / обновить OnionHop CLI» ниже."],
-  errCliStartFailed: ["OnionHop CLI could not be started. Check the update log and diagnostics.", "Не удалось запустить OnionHop CLI. Проверьте лог обновления и диагностику."],
+  errCliStartFailed: ["OnionHop CLI could not be started. Check the update log.", "Не удалось запустить OnionHop CLI. Проверьте лог обновления."],
   errUpdateCheckFailed: ["Could not reach GitHub releases. Try again later.", "Не удалось связаться с GitHub releases. Повторите позже."],
   errUpdateFailed: ["Update failed. Check the update log.", "Обновление не удалось. Проверьте лог обновления."],
   cliTagLabel: ["Release tag or .tar.gz URL (optional)", "Тег релиза или ссылка на .tar.gz (необязательно)"],
@@ -297,7 +296,6 @@ const L: Record<string, [string, string]> = {
   phaseDone: ["Done", "Готово"],
   phaseError: ["Error", "Ошибка"],
   phaseUpdate: ["Updating plugin…", "Обновление плагина…"],
-  tabHint: ["LB ◀  Tab  ▶ RB", "LB ◀  Вкладка  ▶ RB"],
 };
 
 // ---------------------------------------------------------------------------
@@ -578,8 +576,6 @@ function Content() {
   const [updateMessage, setUpdateMessage] = useState("");
   const [showUpdateLog, setShowUpdateLog] = useState(false);
   const [updateLogText, setUpdateLogText] = useState("");
-  const [showDiagnostics, setShowDiagnostics] = useState(false);
-  const [diagnostics, setDiagnostics] = useState<AnyObj | null>(null);
   const [backendError, setBackendError] = useState("");
   const [installProgress, setInstallProgress] = useState<AnyObj | null>(null);
   const [cliInstallBusy, setCliInstallBusy] = useState(false);
@@ -604,48 +600,26 @@ function Content() {
     goToTab(next);
   };
 
-  // LB / RB keyboard + gamepad switching
+  // Arrow-key tab switching (ignored while typing in a text field).
   useEffect(() => {
+    const isEditable = (el: EventTarget | null) => {
+      const node = el as HTMLElement | null;
+      if (!node) return false;
+      const tag = node.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || node.isContentEditable;
+    };
     const onKey = (e: KeyboardEvent) => {
-      const k = e.key;
-      if (k === "ArrowLeft" || k === "q" || k === "Q" || k === "LeftBracket") {
+      if (isEditable(e.target)) return;
+      if (e.key === "ArrowLeft") {
         e.preventDefault();
         prevTab();
-      } else if (k === "ArrowRight" || k === "e" || k === "E" || k === "RightBracket") {
+      } else if (e.key === "ArrowRight") {
         e.preventDefault();
         nextTab();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
-  const lbPressed = useRef(false);
-  const rbPressed = useRef(false);
-  useEffect(() => {
-    let raf: number;
-    const poll = () => {
-      const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
-      const gp = gamepads[0];
-      if (gp) {
-        // Typical gamepad mapping: LB=button 4, RB=button 5
-        const lb = gp.buttons[4]?.pressed;
-        const rb = gp.buttons[5]?.pressed;
-        if (lb && !lbPressed.current) {
-          lbPressed.current = true;
-          prevTab();
-        }
-        if (!lb) lbPressed.current = false;
-        if (rb && !rbPressed.current) {
-          rbPressed.current = true;
-          nextTab();
-        }
-        if (!rb) rbPressed.current = false;
-      }
-      raf = requestAnimationFrame(poll);
-    };
-    raf = requestAnimationFrame(poll);
-    return () => cancelAnimationFrame(raf);
   }, []);
 
   // ---- data loading ----
@@ -890,14 +864,6 @@ function Content() {
       setUpdateLogText(res?.log ?? "");
     } catch (e: any) {
       setUpdateLogText(String(e?.message ?? e));
-    }
-  };
-
-  const loadDiagnostics = async () => {
-    try {
-      setDiagnostics(await getDiagnostics());
-    } catch (e: any) {
-      setDiagnostics({ error: String(e?.message ?? e) });
     }
   };
 
@@ -1344,20 +1310,6 @@ function Content() {
             </PanelSectionRow>
           </>
         ) : null}
-        <PanelSectionRow>
-          <ToggleField
-            label={t("diagnostics")}
-            checked={showDiagnostics}
-            onChange={(v) => { setShowDiagnostics(v); if (v) loadDiagnostics(); }}
-          />
-        </PanelSectionRow>
-        {showDiagnostics ? (
-          <PanelSectionRow>
-            <pre style={{ fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }}>
-              {diagnostics ? JSON.stringify(diagnostics, null, 2) : "…"}
-            </pre>
-          </PanelSectionRow>
-        ) : null}
       </PanelSection>
     </>
   );
@@ -1395,8 +1347,9 @@ function Content() {
             {TABS.map((tab) => {
               const active = activeTab === tab.id;
               return (
-                <div
+                <Focusable
                   key={tab.id}
+                  onActivate={() => goToTab(tab.id)}
                   onClick={() => goToTab(tab.id)}
                   style={{
                     flex: "0 0 auto",
@@ -1409,20 +1362,17 @@ function Content() {
                     borderRadius: 4,
                     cursor: "pointer",
                     whiteSpace: "nowrap",
+                    outline: "none",
                   }}
                 >
                   {tab.label}
-                </div>
+                </Focusable>
               );
             })}
           </div>
-          <div style={{ fontSize: 10, opacity: 0.5, marginTop: 4, padding: "0 2px" }}>{t("tabHint")}</div>
         </PanelSectionRow>
       </PanelSection>
 
-      {/* Tab content */}
-
-      {/* Tab content */}
       {/* Tab content */}
       {activeTab === "status" && renderStatus()}
       {activeTab === "connection" && renderConnection()}

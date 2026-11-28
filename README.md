@@ -1,7 +1,7 @@
 # OnionDeck
 
 **Репозиторий:** https://github.com/modernbarbarian/OnionDeck ·
-**Готовый архив для установки:** https://github.com/modernbarbarian/OnionDeck/releases/download/v1.3.0/OnionDeck.zip
+**Готовый архив для установки:** https://github.com/modernbarbarian/OnionDeck/releases/download/v1.3.1/OnionDeck.zip
 (или https://github.com/modernbarbarian/OnionDeck/releases/latest)
 
 **Decky Loader plugin for Steam Deck** that lets you control **[OnionHop](https://github.com/center2055/OnionHop)** (route your traffic through **Tor**) from **Gaming Mode**, without switching to Desktop Mode.

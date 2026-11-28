@@ -128,7 +128,6 @@ const setCustomBridges = callable("set_custom_bridges");
 const getUpdateInfo = callable("get_update_info");
 const installUpdate = callable("install_update");
 const getUpdateLog = callable("get_update_log");
-const getDiagnostics = callable("get_diagnostics");
 const getInstallProgress = callable("get_install_progress");
 const EMPTY_STATUS = {
     cli_found: false,
@@ -312,9 +311,8 @@ const L = {
     updateNotAvailable: ["You already have the latest version", "У вас уже последняя версия"],
     updateLog: ["Update log", "Лог обновления"],
     showUpdateLog: ["Show update log", "Показать лог обновления"],
-    diagnostics: ["Diagnostics", "Диагностика"],
     errCliNotFound: ["OnionHop CLI is not installed. Use 'Install / update OnionHop CLI' below.", "OnionHop CLI не установлен. Нажмите «Установить / обновить OnionHop CLI» ниже."],
-    errCliStartFailed: ["OnionHop CLI could not be started. Check the update log and diagnostics.", "Не удалось запустить OnionHop CLI. Проверьте лог обновления и диагностику."],
+    errCliStartFailed: ["OnionHop CLI could not be started. Check the update log.", "Не удалось запустить OnionHop CLI. Проверьте лог обновления."],
     errUpdateCheckFailed: ["Could not reach GitHub releases. Try again later.", "Не удалось связаться с GitHub releases. Повторите позже."],
     errUpdateFailed: ["Update failed. Check the update log.", "Обновление не удалось. Проверьте лог обновления."],
     cliTagLabel: ["Release tag or .tar.gz URL (optional)", "Тег релиза или ссылка на .tar.gz (необязательно)"],
@@ -329,7 +327,6 @@ const L = {
     phaseDone: ["Done", "Готово"],
     phaseError: ["Error", "Ошибка"],
     phaseUpdate: ["Updating plugin…", "Обновление плагина…"],
-    tabHint: ["LB ◀  Tab  ▶ RB", "LB ◀  Вкладка  ▶ RB"],
 };
 // ---------------------------------------------------------------------------
 // Password modal (value never persisted)
@@ -526,8 +523,6 @@ function Content() {
     const [updateMessage, setUpdateMessage] = SP_REACT.useState("");
     const [showUpdateLog, setShowUpdateLog] = SP_REACT.useState(false);
     const [updateLogText, setUpdateLogText] = SP_REACT.useState("");
-    const [showDiagnostics, setShowDiagnostics] = SP_REACT.useState(false);
-    const [diagnostics, setDiagnostics] = SP_REACT.useState(null);
     const [backendError, setBackendError] = SP_REACT.useState("");
     const [installProgress, setInstallProgress] = SP_REACT.useState(null);
     const [cliInstallBusy, setCliInstallBusy] = SP_REACT.useState(false);
@@ -549,50 +544,29 @@ function Content() {
         const next = idx >= TABS.length - 1 ? TABS[0].id : TABS[idx + 1].id;
         goToTab(next);
     };
-    // LB / RB keyboard + gamepad switching
+    // Arrow-key tab switching (ignored while typing in a text field).
     SP_REACT.useEffect(() => {
+        const isEditable = (el) => {
+            const node = el;
+            if (!node)
+                return false;
+            const tag = node.tagName;
+            return tag === "INPUT" || tag === "TEXTAREA" || node.isContentEditable;
+        };
         const onKey = (e) => {
-            const k = e.key;
-            if (k === "ArrowLeft" || k === "q" || k === "Q" || k === "LeftBracket") {
+            if (isEditable(e.target))
+                return;
+            if (e.key === "ArrowLeft") {
                 e.preventDefault();
                 prevTab();
             }
-            else if (k === "ArrowRight" || k === "e" || k === "E" || k === "RightBracket") {
+            else if (e.key === "ArrowRight") {
                 e.preventDefault();
                 nextTab();
             }
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, []);
-    const lbPressed = SP_REACT.useRef(false);
-    const rbPressed = SP_REACT.useRef(false);
-    SP_REACT.useEffect(() => {
-        let raf;
-        const poll = () => {
-            const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
-            const gp = gamepads[0];
-            if (gp) {
-                // Typical gamepad mapping: LB=button 4, RB=button 5
-                const lb = gp.buttons[4]?.pressed;
-                const rb = gp.buttons[5]?.pressed;
-                if (lb && !lbPressed.current) {
-                    lbPressed.current = true;
-                    prevTab();
-                }
-                if (!lb)
-                    lbPressed.current = false;
-                if (rb && !rbPressed.current) {
-                    rbPressed.current = true;
-                    nextTab();
-                }
-                if (!rb)
-                    rbPressed.current = false;
-            }
-            raf = requestAnimationFrame(poll);
-        };
-        raf = requestAnimationFrame(poll);
-        return () => cancelAnimationFrame(raf);
     }, []);
     // ---- data loading ----
     const refresh = SP_REACT.useCallback(async () => {
@@ -834,14 +808,6 @@ function Content() {
             setUpdateLogText(String(e?.message ?? e));
         }
     };
-    const loadDiagnostics = async () => {
-        try {
-            setDiagnostics(await getDiagnostics());
-        }
-        catch (e) {
-            setDiagnostics({ error: String(e?.message ?? e) });
-        }
-    };
     const changeBridgeSource = async (src) => {
         await setStr("bridge_source", src);
         const res = await run("bridgeSource", () => setBridgeSource(src));
@@ -954,27 +920,27 @@ function Content() {
                             loadUpdateLog(); } }) }), showUpdateLog ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: updateLogText || t("noOutput") }) })) : null] }) }));
     // ===================== Tab: Logs =====================
     const renderLogs = () => (SP_JSX.jsx(SP_JSX.Fragment, { children: SP_JSX.jsxs(DFL.PanelSection, { title: t("logsTitle"), children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("showLog"), checked: showLogs, onChange: (v) => { setShowLogs(v); if (v)
-                            loadLogs(); } }) }), showLogs ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: loadLogs, children: t("refreshLog") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: logs.join("\n") || t("noOutput") }) })] })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: t("diagnostics"), checked: showDiagnostics, onChange: (v) => { setShowDiagnostics(v); if (v)
-                            loadDiagnostics(); } }) }), showDiagnostics ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: diagnostics ? JSON.stringify(diagnostics, null, 2) : "…" }) })) : null] }) }));
+                            loadLogs(); } }) }), showLogs ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: loadLogs, children: t("refreshLog") }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("pre", { style: { fontSize: 10, maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", background: "#111", color: "#ddd", padding: 8, borderRadius: 4, width: "100%" }, children: logs.join("\n") || t("noOutput") }) })] })) : null] }) }));
     // ===================== Root =====================
     if (backendError) {
         return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSection, { title: t("errorTitle"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { color: "#ff9a9a", fontSize: 12, lineHeight: 1.4 }, children: backendError }) }) }), SP_JSX.jsx(DFL.PanelSection, { title: t("appName"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("language"), rgOptions: makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]]), selectedOption: lang, onChange: (o) => changeLang(String(o.data)) }) }) })] }));
     }
-    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSection, { title: t("appName"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("language"), rgOptions: makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]]), selectedOption: lang, onChange: (o) => changeLang(String(o.data)) }) }) }), SP_JSX.jsx(DFL.PanelSection, { title: "", children: SP_JSX.jsxs(DFL.PanelSectionRow, { children: [SP_JSX.jsx("div", { style: { display: "flex", gap: 2, overflowX: "auto", padding: "4px 2px" }, children: TABS.map((tab) => {
-                                const active = activeTab === tab.id;
-                                return (SP_JSX.jsx("div", { onClick: () => goToTab(tab.id), style: {
-                                        flex: "0 0 auto",
-                                        padding: "6px 10px",
-                                        fontSize: 11,
-                                        fontWeight: active ? 700 : 400,
-                                        color: active ? "#fff" : "#aaa",
-                                        background: active ? "#3a3a3a" : "transparent",
-                                        border: active ? "1px solid #5fbf5f" : "1px solid #333",
-                                        borderRadius: 4,
-                                        cursor: "pointer",
-                                        whiteSpace: "nowrap",
-                                    }, children: tab.label }, tab.id));
-                            }) }), SP_JSX.jsx("div", { style: { fontSize: 10, opacity: 0.5, marginTop: 4, padding: "0 2px" }, children: t("tabHint") })] }) }), activeTab === "status" && renderStatus(), activeTab === "connection" && renderConnection(), activeTab === "bridges" && renderBridges(), activeTab === "cli" && renderCli(), activeTab === "snowflake" && renderSnowflake(), activeTab === "updates" && renderUpdates(), activeTab === "logs" && renderLogs()] }));
+    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSection, { title: t("appName"), children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: t("language"), rgOptions: makeOpts(lang, [["en", "English", "English"], ["ru", "Russian", "Русский"]]), selectedOption: lang, onChange: (o) => changeLang(String(o.data)) }) }) }), SP_JSX.jsx(DFL.PanelSection, { title: "", children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { display: "flex", gap: 2, overflowX: "auto", padding: "4px 2px" }, children: TABS.map((tab) => {
+                            const active = activeTab === tab.id;
+                            return (SP_JSX.jsx(DFL.Focusable, { onActivate: () => goToTab(tab.id), onClick: () => goToTab(tab.id), style: {
+                                    flex: "0 0 auto",
+                                    padding: "6px 10px",
+                                    fontSize: 11,
+                                    fontWeight: active ? 700 : 400,
+                                    color: active ? "#fff" : "#aaa",
+                                    background: active ? "#3a3a3a" : "transparent",
+                                    border: active ? "1px solid #5fbf5f" : "1px solid #333",
+                                    borderRadius: 4,
+                                    cursor: "pointer",
+                                    whiteSpace: "nowrap",
+                                    outline: "none",
+                                }, children: tab.label }, tab.id));
+                        }) }) }) }), activeTab === "status" && renderStatus(), activeTab === "connection" && renderConnection(), activeTab === "bridges" && renderBridges(), activeTab === "cli" && renderCli(), activeTab === "snowflake" && renderSnowflake(), activeTab === "updates" && renderUpdates(), activeTab === "logs" && renderLogs()] }));
 }
 var index = definePlugin(() => ({
     name: "OnionDeck",
