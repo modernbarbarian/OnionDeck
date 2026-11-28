@@ -1645,12 +1645,17 @@ async def _latest_plugin_release_async() -> Dict[str, Any]:
 
 def _validate_plugin_zip(data: bytes, expected_version: str = "") -> Tuple[str, Dict[str, Any]]:
     """Reject anything that is not a safe, single-folder OnionDeck plugin ZIP."""
-    if len(data) < 200:
-        raise RuntimeError("update archive is suspiciously small")
+    # PK magic first: GitHub/mirror error pages and HTML bodies are not ZIPs even
+    # when they happen to be a few hundred bytes.  Check the header before size.
+    if data[:2] != b"PK":
+        raise RuntimeError(
+            f"update archive is not a ZIP (missing PK header, got {len(data)} bytes)"
+        )
+    if len(data) < 512:
+        # 512 B floor: a real plugin ZIP with plugin.json/main.py is far larger.
+        raise RuntimeError("update archive is suspiciously small for a plugin ZIP")
     if len(data) > 80 * 1024 * 1024:
         raise RuntimeError("update archive is too large")
-    if data[:2] != b"PK":
-        raise RuntimeError("update archive is not a ZIP (missing PK header)")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except Exception as e:
@@ -1757,7 +1762,11 @@ if ! mv "$STAGED" "$PLUGIN_DIR"; then
   exit 1
 fi
 rm -rf "$OLD"
-chown -R --reference="$BACKUP" "$PLUGIN_DIR" 2>/dev/null || chown -R root:root "$PLUGIN_DIR" 2>/dev/null || true
+# --reference must point at a *file* (it reads that file's uid/gid), not a dir.
+if [ -f "$BACKUP/plugin.json" ]; then
+  chown -R --reference="$BACKUP/plugin.json" "$PLUGIN_DIR" 2>/dev/null || true
+fi
+# Preserve the original directory mode rather than forcing 755 on everything.
 chmod 755 "$PLUGIN_DIR" 2>/dev/null || true
 echo "update applied; restarting Decky Loader"
 systemctl --no-block restart plugin_loader.service 2>/dev/null || \\
@@ -1921,8 +1930,11 @@ class Plugin:
         """Thread-safe progress sink; throttled and emitted to the frontend."""
         previous = self._install_progress.get("phase")
         now = time.monotonic()
-        if previous == phase and phase == "download" and now - self._last_progress_emit < 0.4:
-            # still update the numbers, but don't flood the WebSocket
+        final_chunk = total is not None and received >= total
+        if previous == phase and phase == "download" and not final_chunk \
+                and now - self._last_progress_emit < 0.4:
+            # Still update the numbers, but don't flood the WebSocket mid-stream.
+            # The final 100% frame always falls through and gets emitted.
             self._install_progress["received"] = int(received)
             self._install_progress["total"] = total or None
             self._install_progress["message"] = message

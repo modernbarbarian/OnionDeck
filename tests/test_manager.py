@@ -268,6 +268,13 @@ def test_version_and_update_zip():
 
 
 async def test_safe_backend_errors():
+    # Other tests may have dropped a managed CLI into the shared stub runtime
+    # dir; remove it so this test deterministically exercises the not-found path.
+    import shutil
+    managed = os.path.join(main.Plugin().manager.runtime_dir(), "onionhop-cli")
+    if os.path.isdir(managed):
+        shutil.rmtree(managed, ignore_errors=True)
+
     p = main.Plugin()
     p._settings = dict(main.DEFAULT_SETTINGS)
     result = await p.connect()
