@@ -1,6 +1,6 @@
 {
   "name": "oniondeck",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Decky Loader plugin to control OnionHop (Tor routing) on Steam Deck Gaming Mode",
   "type": "module",
   "scripts": {
